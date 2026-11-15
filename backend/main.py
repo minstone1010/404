@@ -127,4 +127,8 @@ def export():
 from backend.analytics.api import router as analytics_router
 
 app.include_router(analytics_router)
+
+from backend.review.api import router as review_router  # 검토·승인·메일 (AI 불필요)
+
+app.include_router(review_router)
 app.mount("/", StaticFiles(directory=ROOT / "voc-ui" / "dist", html=True), name="ui")
