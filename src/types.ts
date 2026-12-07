@@ -1,6 +1,6 @@
 import type { Classification, TaxonomyKey } from './data/taxonomy';
 
-export type ChipTone = 'warn' | 'ok' | 'info' | 'bad';
+export type ChipTone = 'warn' | 'ok' | 'info' | 'bad' | 'neutral';
 
 /** 코레일 민원 파일 한 행 (출력 엑셀 A~O열). 질문·답변·처리자는 가린 값이에요. */
 export interface VocRecord {
@@ -24,10 +24,10 @@ export interface VocRecord {
 /** 개인정보 표시를 위해 원문을 조각으로 나눈 것 */
 export type TextPart = { text: string; pii?: boolean };
 
-/** 검토가 필요한 칸 = AI가 자신 없는 칸 */
+/** 코드 검증·추천 근거 등에서 담당자의 추가 확인이 필요한 항목 */
 export type ReviewFlag = '개인정보' | TaxonomyKey;
 
-export type ComplaintStatus = 'review' | 'approved' | 'sent';
+export type ComplaintStatus = 'pending' | 'review' | 'hold' | 'approved' | 'sent';
 
 export interface Complaint {
   /** 표에 보이는 짧은 번호 */
@@ -35,16 +35,46 @@ export interface Complaint {
   fileName: string;
   record: VocRecord;
   /** 원문 (권한 있는 검토자만) */
-  original: { question: TextPart[]; answer: TextPart[]; handler: string };
+  original?: { question: TextPart[]; answer: TextPart[]; handler: string };
   summary: string; // AI 한 줄 요약
   classification: Classification;
-  /** AI가 자신 없어 사람이 봐야 하는 칸 */
+  /** 미해결 추가 확인 항목. 없어도 담당자의 최종 승인이 필요하다. */
   flags: ReviewFlag[];
   aiNote?: string;
   reason: string;
   status: ComplaintStatus;
-  /** 'auto' = AI가 자신 있게 분류해 검토 없이 바로 정리된 민원 */
+  /** 과거 화면 예제의 표시값. 실제 승인 상태를 결정하지 않는다. */
   source?: 'auto';
+  needsAttention?: boolean;
+  analysisId?: string;
+  latestAnalysisId?: string;
+  reviewVersion?: number;
+  approvalRevision?: number;
+  holdReason?: string;
+  initialClassification?: Classification;
+  fieldReviews?: Record<
+    string,
+    { code: string; message: string; resolved: boolean; candidates?: string[] }
+  >;
+  reviewSummary?: string;
+  recommendation?: {
+    department: string;
+    candidates: string[];
+    ruleIds: string[];
+    message: string;
+    source?: string;
+    suggestions?: { department: string; evidence: string; reason: string }[];
+    historyConflict?: string | null;
+    locationNote?: string | null;
+    missingInformation?: string[];
+    provisional?: boolean;
+    comparableCount?: number;
+    departmentCounts?: Record<string, number>;
+    sourceCounts?: Record<string, number>;
+    evidence?: { id: string; department: string; labelSource: string; mappingSource: string }[];
+  };
+  evidence?: Record<string, string>;
+  similarCases?: SimilarResult;
 }
 
 /** 부서별 메일 발송 기록 */
@@ -81,4 +111,114 @@ export interface CauseTrend {
 export interface RepeatIssue {
   title: string;
   detail: string;
+}
+
+export interface Batch extends UploadedFile {
+  ids: string[];
+  errors: { row?: number; id?: string; code: string }[];
+  duplicateCount: number;
+  status: string;
+  done: number;
+  failed: number;
+  targets: string[];
+  percent?: number;
+  analysisErrors: { id: string; error: string }[];
+  analyzedCount?: number;
+  pendingCount?: number;
+  stopRequested?: boolean;
+  concurrency?: number;
+  registrationScope?: 'all' | 'sample';
+  inputRowCount?: number;
+  reference?: { registered: number; unmapped: number; provisionalMappings: number };
+}
+
+export interface SourceRow {
+  id: string;
+  sourceRow: number;
+  record: VocRecord;
+}
+export interface SourcePage {
+  items: SourceRow[];
+  page: number;
+  pageSize: number;
+  total: number;
+}
+export type InboxStatus = 'all' | 'attention' | 'pending' | 'review' | 'hold' | 'approved';
+export interface InboxPage {
+  items: Complaint[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<InboxStatus, number>;
+  analysisRunning: boolean;
+}
+export interface IntakeSummary {
+  registeredCount: number;
+  analyzedCount: number;
+  pendingCount: number;
+  approvedCount: number;
+}
+export interface SimilarCase {
+  id: string;
+  title: string;
+  department: string;
+  labelSource: string;
+  score: number;
+  comparable: boolean;
+  exclusionReasons: string[];
+}
+export interface SimilarResult {
+  status: string;
+  comparableCount: number | null;
+  departmentCounts: Record<string, number> | null;
+  sourceCounts?: Record<string, number>;
+  items: SimilarCase[];
+  candidates?: SimilarCase[];
+  availablePastCases?: number;
+  examinedCases?: number;
+  prefiltered?: boolean;
+  poolLimited?: boolean;
+}
+export interface DepartmentSummary {
+  dept: string;
+  name: string;
+  email: string | null;
+  readyCount: number;
+}
+export interface DepartmentGroup extends DepartmentSummary {
+  ready: Complaint[];
+}
+export type ExportRow = Pick<
+  Complaint,
+  'id' | 'status' | 'record' | 'classification' | 'flags' | 'approvalRevision'
+>;
+export interface DepartmentRecords {
+  items: ExportRow[];
+  total: number;
+  page: number | null;
+}
+export interface Statistics {
+  receivedCount: number;
+  approvedCount: number;
+  sentCount: number;
+  receiptTrend: Record<string, number>;
+  departments: Record<string, number>;
+  causes: Record<string, number>;
+  editRates: Record<
+    string,
+    { changed: number; filled: number; total: number; rate: number | null }
+  >;
+}
+export interface HistoryEvent {
+  id: number;
+  voc_id: string;
+  at: string;
+  actor: string;
+  action: string;
+  payload: Record<string, unknown>;
+}
+
+export interface SeasonalReport {
+  years: number[];
+  cells: { month: string; topic: string; n: number; example: string | null }[];
 }

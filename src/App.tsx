@@ -3,6 +3,7 @@ import { Sidebar } from './components/Sidebar';
 import { AnalysisPage } from './pages/AnalysisPage';
 import { DeliveryPage } from './pages/DeliveryPage';
 import { HistoryPage } from './pages/HistoryPage';
+import { MonthlyReportPage } from './pages/MonthlyReportPage';
 import { ReviewPage } from './pages/ReviewPage';
 import { StatsPage } from './pages/StatsPage';
 import { UploadPage } from './pages/UploadPage';
@@ -33,9 +34,11 @@ export default function App() {
             <Route path="/review" element={<ReviewPage />} />
             <Route path="/delivery" element={<DeliveryPage />} />
             <Route path="/stats" element={<StatsPage />} />
+            <Route path="/stats/report" element={<MonthlyReportPage />} />
             <Route path="/history" element={<HistoryPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          <footer className="app-version">KORAIL VOC 0.0 (Beta)</footer>
         </div>
         <Toast />
       </Router>

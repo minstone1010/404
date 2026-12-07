@@ -1,0 +1,318 @@
+.monthly-page__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+.monthly-back {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  text-decoration: none;
+}
+.monthly-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(270px, 330px);
+  align-items: start;
+  gap: 20px;
+}
+.monthly-preview {
+  min-width: 0;
+  min-height: 540px;
+  padding: clamp(14px, 2.2vw, 28px);
+  border-radius: 14px;
+  background: #e8edf5;
+}
+.monthly-paper,
+.monthly-placeholder {
+  width: min(100%, 720px);
+  margin-inline: auto;
+  padding: clamp(22px, 3vw, 44px);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 6px 20px #152d4912;
+}
+.monthly-paper h2,
+.monthly-placeholder h2 {
+  margin: 12px 0 16px;
+  font: var(--t-title);
+  overflow-wrap: anywhere;
+}
+.monthly-placeholder {
+  min-height: 380px;
+}
+.monthly-placeholder .btn {
+  margin-top: 14px;
+}
+.monthly-paper__meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  color: var(--muted);
+  font: var(--t-aux);
+}
+.monthly-paper__meta span:first-child {
+  color: var(--accent);
+  font-weight: 700;
+}
+.monthly-paper__periods {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 14px;
+  font: var(--t-aux);
+}
+.monthly-paper__periods div {
+  display: flex;
+  gap: 8px;
+}
+.monthly-paper__periods dt {
+  flex: 0 0 62px;
+  color: var(--muted);
+}
+.monthly-paper__periods dd {
+  margin: 0;
+}
+.monthly-paper__notice {
+  margin: 0 0 14px;
+  color: var(--warn);
+  font: var(--t-aux);
+}
+.monthly-paper__totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.monthly-paper__totals > div {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--row);
+}
+.monthly-paper__totals strong {
+  font: var(--t-sub);
+  overflow-wrap: anywhere;
+}
+.monthly-paper__totals small {
+  margin-left: 2px;
+  font-size: 0.7em;
+}
+.monthly-paper__totals span,
+.monthly-muted {
+  color: var(--muted);
+  font: var(--t-aux);
+}
+.monthly-paper__section + .monthly-paper__section {
+  margin-top: 18px;
+}
+.monthly-paper__section h3 {
+  margin: 0 0 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  font: var(--t-sub);
+}
+.monthly-paper__section h3 span {
+  margin-right: 4px;
+  color: var(--accent);
+}
+.monthly-paper__section h4 {
+  margin: 12px 0 4px;
+}
+.monthly-paper__bullets {
+  display: grid;
+  gap: 5px;
+  padding-inline-start: 1.25rem;
+  margin: 6px 0 0;
+}
+.monthly-paper__bullets li {
+  overflow-wrap: anywhere;
+}
+.monthly-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-top: 8px;
+}
+.monthly-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--t-aux);
+  font-variant-numeric: tabular-nums;
+}
+.monthly-table th,
+.monthly-table td {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+}
+.monthly-table thead {
+  color: var(--muted);
+  background: var(--row);
+}
+.monthly-table th:first-child {
+  min-width: 82px;
+  text-align: left;
+}
+.monthly-table tbody th {
+  font-weight: 500;
+}
+.monthly-increase {
+  color: var(--warn);
+}
+.monthly-paper__bars {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 8px 0 0;
+  list-style: none;
+}
+.monthly-paper__bars li {
+  display: grid;
+  grid-template-columns: minmax(82px, 1fr) minmax(36px, 3fr) max-content;
+  align-items: center;
+  gap: 8px;
+  font: var(--t-aux);
+}
+.monthly-paper__track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--soft);
+}
+.monthly-paper__track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+.monthly-settings {
+  display: grid;
+  gap: 18px;
+  padding: 22px;
+  overflow: visible;
+}
+.monthly-settings h2 {
+  margin: 0;
+  font: var(--t-sub);
+}
+.monthly-settings__fields,
+.monthly-settings__exports {
+  display: grid;
+  gap: 10px;
+}
+.monthly-settings__fields label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font: var(--t-aux);
+}
+.monthly-settings__sections {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.monthly-settings__sections legend {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font: var(--t-aux);
+}
+.monthly-settings__sections label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.monthly-settings__sections input {
+  accent-color: var(--accent);
+}
+.monthly-settings__hint {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--accent);
+  font: var(--t-aux);
+}
+.monthly-settings .btn {
+  white-space: normal;
+}
+.monthly-settings__exports {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.monthly-error {
+  color: var(--bad);
+  font: var(--t-aux);
+}
+@media (max-width: 960px) {
+  .monthly-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .monthly-settings {
+    grid-row: 1;
+  }
+}
+@media (max-width: 490px) {
+  .monthly-paper,
+  .monthly-placeholder {
+    padding: 16px;
+  }
+  .monthly-paper h2,
+  .monthly-placeholder h2 {
+    font-size: 21px;
+  }
+  .monthly-paper__totals {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media print {
+  html:has(.monthly-paper),
+  body:has(.monthly-paper),
+  #root:has(.monthly-paper),
+  .app:has(.monthly-paper),
+  .app > .monthly-page,
+  .monthly-workspace,
+  .monthly-preview {
+    display: block;
+    height: auto;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    background: white;
+  }
+  .app:has(.monthly-paper) > .sidebar,
+  .app:has(.monthly-paper) > .app-version,
+  body:has(.monthly-paper) .toast,
+  .monthly-page__header,
+  .monthly-settings {
+    display: none;
+  }
+  .monthly-paper {
+    width: 100%;
+    padding: 0;
+    box-shadow: none;
+    page: voc-monthly;
+    print-color-adjust: exact;
+  }
+  .monthly-paper h3 {
+    break-after: avoid;
+  }
+  .monthly-paper tr,
+  .monthly-paper__totals,
+  .monthly-paper__bars li {
+    break-inside: avoid;
+  }
+  .monthly-table-wrap {
+    overflow: visible;
+  }
+  @page voc-monthly {
+    size: A4;
+    margin: 13mm 15mm;
+  }
+}

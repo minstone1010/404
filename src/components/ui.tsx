@@ -8,7 +8,10 @@ export function Button({
   fill = false,
   className = '',
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary'; fill?: boolean }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: 'primary' | 'secondary';
+  fill?: boolean;
+}) {
   return (
     <button
       type="button"
@@ -23,7 +26,15 @@ export function Chip({ tone = 'warn', children }: { tone?: ChipTone; children: R
   return <span className={`chip chip--${tone}`}>{children}</span>;
 }
 
-export function PageHeader({ title, desc, aside }: { title: ReactNode; desc: ReactNode; aside?: ReactNode }) {
+export function PageHeader({
+  title,
+  desc,
+  aside,
+}: {
+  title: ReactNode;
+  desc: ReactNode;
+  aside?: ReactNode;
+}) {
   return (
     <header className="page-header">
       <div className="page-header__text">
@@ -32,7 +43,7 @@ export function PageHeader({ title, desc, aside }: { title: ReactNode; desc: Rea
         </h1>
         <p className="page-header__desc">{desc}</p>
       </div>
-      {aside ?? <span className="demo-badge">화면 시안 · 가상 민원</span>}
+      {aside}
     </header>
   );
 }
@@ -45,6 +56,7 @@ export function Select<T extends string>({
   flagged = false,
   fill = false,
   label,
+  disabled = false,
 }: {
   value: T;
   options: readonly T[];
@@ -52,6 +64,7 @@ export function Select<T extends string>({
   flagged?: boolean;
   fill?: boolean;
   label: string;
+  disabled?: boolean;
 }) {
   return (
     <span className={`select ${fill ? 'select--fill' : ''}`} onClick={(e) => e.stopPropagation()}>
@@ -59,8 +72,10 @@ export function Select<T extends string>({
         className="select__native"
         aria-label={label}
         value={value}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.value as T)}
       >
+        {!options.includes(value) && <option value={value}>{value || '선택'}</option>}
         {options.map((o) => (
           <option key={o} value={o}>
             {o}
@@ -80,10 +95,12 @@ export function Select<T extends string>({
 export function ProgressBar({
   percent,
   height,
+  label,
   color = 'var(--accent)',
 }: {
   percent: number;
   height: number;
+  label?: string;
   color?: string;
 }) {
   return (
@@ -91,11 +108,15 @@ export function ProgressBar({
       className="bar"
       style={{ height, borderRadius: height / 2 }}
       role="progressbar"
-      aria-valuenow={Math.round(percent)}
+      aria-label={label}
+      aria-valuenow={percent}
       aria-valuemin={0}
       aria-valuemax={100}
     >
-      <div className="bar__fill" style={{ width: `${percent}%`, background: color, borderRadius: height / 2 }} />
+      <div
+        className="bar__fill"
+        style={{ width: `${percent}%`, background: color, borderRadius: height / 2 }}
+      />
     </div>
   );
 }

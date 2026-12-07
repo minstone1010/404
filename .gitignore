@@ -22,3 +22,13 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# VOC 런타임 데이터
+var/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.env
+.venv/
+dist-single/

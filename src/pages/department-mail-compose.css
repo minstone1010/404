@@ -1,0 +1,208 @@
+.department-mail-compose {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: 50%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: var(--shadow-modal);
+  container-type: inline-size;
+}
+
+.department-mail-compose[open] {
+  display: flex;
+}
+
+.department-mail-compose > form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.department-mail-compose::backdrop {
+  background: var(--dim-modal);
+}
+
+.department-mail-compose__head,
+.department-mail-compose__foot,
+.department-mail-compose__attachment {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.department-mail-compose__head,
+.department-mail-compose__foot {
+  flex-shrink: 0;
+  justify-content: space-between;
+  padding: 16px 24px;
+}
+
+.department-mail-compose__head {
+  border-bottom: 1px solid var(--line);
+}
+
+.department-mail-compose__head h2 {
+  margin: 0;
+  font: var(--t-sub);
+}
+
+.department-mail-compose__head p {
+  margin-top: 4px;
+}
+
+.department-mail-compose__head p,
+.department-mail-compose__foot p,
+.department-mail-compose__attachment p,
+.department-mail-compose__empty {
+  color: var(--muted);
+  font: var(--t-aux);
+}
+
+.department-mail-compose__content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: 12px;
+  padding: 18px 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.department-mail-compose__content > * {
+  flex-shrink: 0;
+}
+
+.department-mail-compose__address {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.department-mail-compose__field {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: start;
+  width: 100%;
+  min-width: 0;
+  gap: 10px;
+}
+
+.department-mail-compose__field > span {
+  padding-top: 9px;
+  color: var(--muted);
+}
+
+.department-mail-compose__field .input {
+  width: 100%;
+}
+
+.department-mail-compose__field--body {
+  flex: 1 0 auto;
+}
+
+.department-mail-compose__field textarea {
+  align-self: stretch;
+  min-height: 140px;
+  background: var(--row);
+  resize: vertical;
+}
+
+.department-mail-compose__link {
+  flex-shrink: 0;
+  color: var(--accent);
+  font: var(--t-aux);
+}
+
+.department-mail-compose__link:hover {
+  text-decoration: underline;
+}
+
+.department-mail-compose__attachment,
+.department-mail-compose__empty {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--row);
+}
+
+.department-mail-compose__attachment > span {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #e5f2eb;
+  color: var(--ok);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.department-mail-compose__attachment > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.department-mail-compose__attachment .btn {
+  flex-shrink: 0;
+}
+
+.department-mail-compose__foot {
+  border-top: 1px solid var(--line);
+}
+
+.department-mail-compose__foot > div {
+  display: flex;
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .department-mail-compose {
+    width: 100%;
+    border-left: 0;
+  }
+}
+
+@container (max-width: 520px) {
+  .department-mail-compose__head,
+  .department-mail-compose__content,
+  .department-mail-compose__foot {
+    padding-inline: 16px;
+  }
+
+  .department-mail-compose__field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  .department-mail-compose__field > span {
+    padding-top: 0;
+  }
+
+  .department-mail-compose__address {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .department-mail-compose__link {
+    align-self: end;
+  }
+
+  .department-mail-compose__foot,
+  .department-mail-compose__attachment {
+    flex-wrap: wrap;
+  }
+
+  .department-mail-compose__foot > div {
+    margin-left: auto;
+  }
+}

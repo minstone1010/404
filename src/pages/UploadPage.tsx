@@ -1,71 +1,168 @@
-import { useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import uploadIcon from '../assets/icon-upload.svg';
-import { Button, Chip, fmt, PageHeader, Select } from '../components/ui';
-import { DUPLICATE_COUNT } from '../data/mock';
-import { REQUIRED_HEADERS } from '../data/outputColumns';
-import { readVocFile } from '../lib/excel';
+import { Button, fmt, PageHeader } from '../components/ui';
+import { api } from '../lib/api';
+import { explainInputError } from '../lib/excel';
 import { useStore } from '../store';
-import type { UploadedFile } from '../types';
+import type { Batch } from '../types';
 
-const missingMessage = (missing: string[]) =>
-  `${missing.map((m) => `"${m}"`).join(', ')} 열을 찾지 못했어요. 어느 열인지 골라주면 같이 분석해요.`;
+interface PickedFile {
+  key: string;
+  file: File;
+  selected: boolean;
+  batch?: Batch;
+  finished?: boolean;
+  skipped?: boolean;
+  error?: string;
+}
 
-/** V3 · 1 파일 올리기 (Figma 87:202) */
+const LAST_ANALYSIS_PATH = 'vocLastAnalysisPath';
+
+const isSelectable = (item: PickedFile) => !item.finished && item.batch?.count !== 0;
+
+function progressPath(batches: Batch[]): string {
+  const params = new URLSearchParams(batches.map((batch) => ['batch', batch.id]));
+  return `/analysis?${params}`;
+}
+
 export function UploadPage() {
-  const { files, dispatch, showToast } = useStore();
+  const { files, busy, perform, refresh, showToast } = useStore();
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
+  const referenceRef = useRef<HTMLInputElement>(null);
+  const mounted = useRef(false);
+  const [picked, setPicked] = useState<PickedFile[]>([]);
   const [over, setOver] = useState(false);
-  const [mapping, setMapping] = useState<{ id: string; column: string } | null>(null);
+  const [working, setWorking] = useState(false);
+  const [phase, setPhase] = useState('');
+  const [useExcelReference, setUseExcelReference] = useState(true);
+  const [token, setToken] = useState(() => sessionStorage.getItem('vocReviewToken') ?? '');
+  const inProgress = files.filter((file) => ['queued', 'running'].includes(file.status));
+  const submitted = picked.flatMap((item) =>
+    item.finished && !item.skipped && item.batch ? [item.batch] : [],
+  );
+  const savedPath = sessionStorage.getItem(LAST_ANALYSIS_PATH);
+  const savedIds = new URLSearchParams(savedPath?.split('?')[1]).getAll('batch');
+  const lastBatches = savedIds.flatMap((id) => files.filter((file) => file.id === id));
+  const selectable = picked.filter(isSelectable);
+  const pending = selectable.filter((item) => item.selected);
+  const allSelected = selectable.length > 0 && pending.length === selectable.length;
 
-  const ready = files.filter((f) => !f.error && f.count !== null);
-  const total = files.reduce((sum, f) => sum + (f.count ?? 0), 0);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const addFiles = (list: FileList | null) => {
-    if (!list) return;
-    const picked = Array.from(list).filter((f) => /\.xlsx$/i.test(f.name));
-    if (picked.length === 0) {
-      showToast('.xlsx 파일만 올릴 수 있어요');
-      return;
-    }
-    const added: UploadedFile[] = picked.map((f) => ({ id: `${f.name}-${f.lastModified}-${Math.random()}`, name: f.name, count: null }));
-    dispatch({ type: 'addFiles', files: added });
-
-    // 브라우저에서 바로 머리글과 건수를 확인해요. 실제 서비스에서는 서버(POST /batches)가 같은 검사를 해요.
-    added.forEach((meta, i) => {
-      readVocFile(picked[i])
-        .then(({ count, headers, missing }) =>
-          dispatch({
-            type: 'updateFile',
-            id: meta.id,
-            patch: missing.length ? { count, headers, missing, error: missingMessage(missing) } : { count },
-          }),
-        )
-        .catch(() =>
-          dispatch({ type: 'updateFile', id: meta.id, patch: { count: 0, error: '파일을 읽지 못했어요. 암호가 걸려 있거나 손상된 파일인지 확인해 주세요.' } }),
-        );
+    if (!list?.length || busy || working) return;
+    const candidates = Array.from(list);
+    const valid = candidates.filter((file) => /\.xlsx$/i.test(file.name));
+    if (valid.length !== candidates.length) showToast('엑셀(.xlsx) 파일만 추가할 수 있습니다.');
+    setPicked((current) => {
+      const merged = new Map(current.map((item) => [item.key, item]));
+      for (const file of valid) {
+        const key = JSON.stringify([file.name, file.size, file.lastModified]);
+        if (!merged.has(key)) merged.set(key, { key, file, selected: true });
+      }
+      return [...merged.values()];
     });
   };
 
-  const onDrop = (e: DragEvent) => {
-    e.preventDefault();
+  const onDrop = (event: DragEvent) => {
+    event.preventDefault();
     setOver(false);
-    addFiles(e.dataTransfer.files);
+    addFiles(event.dataTransfer.files);
+  };
+
+  const start = async () => {
+    if (busy || working || !pending.length) return;
+    setWorking(true);
+    const items = [...picked];
+    const update = (index: number, changes: Partial<PickedFile>) => {
+      items[index] = { ...items[index], ...changes };
+      setPicked([...items]);
+    };
+    try {
+      const result = await perform(async () => {
+        setPhase('파일을 등록하는 중…');
+        for (const [index, item] of items.entries()) {
+          if (!item.selected || item.finished || item.batch) continue;
+          try {
+            const batch = await api.upload(item.file, '', useExcelReference);
+            update(index, {
+              batch,
+              error: batch.count ? undefined : '등록할 수 있는 민원 행이 없습니다.',
+            });
+          } catch (error) {
+            update(index, { error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+
+        setPhase('AI 분석을 요청하는 중…');
+        const queuedIds = new Set(
+          items.flatMap((item) => (item.finished ? (item.batch?.targets ?? []) : [])),
+        );
+        for (const [index, item] of items.entries()) {
+          if (!item.selected || item.finished || !item.batch?.count) continue;
+          const targets = item.batch.ids.filter((id) => !queuedIds.has(id));
+          if (!targets.length) {
+            update(index, { finished: true, skipped: true, error: undefined });
+            continue;
+          }
+          try {
+            const batch = await api.analyze(
+              item.batch.id,
+              targets.length < item.batch.ids.length ? targets : undefined,
+            );
+            for (const id of batch.targets) queuedIds.add(id);
+            update(index, { batch, finished: true, error: undefined });
+          } catch (error) {
+            update(index, { error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+        const batches = items.flatMap((item) =>
+          item.finished && !item.skipped && item.batch ? [item.batch] : [],
+        );
+        if (batches.length) sessionStorage.setItem(LAST_ANALYSIS_PATH, progressPath(batches));
+        return items;
+      });
+      if (!result || !mounted.current) return;
+      const batches = result.flatMap((item) =>
+        item.finished && !item.skipped && item.batch ? [item.batch] : [],
+      );
+      if (
+        batches.length &&
+        result.every(
+          (item) =>
+            !item.selected || (item.finished && !(item.skipped && item.batch?.errors.length)),
+        )
+      ) {
+        const skipped = result.filter((item) => item.skipped).length;
+        showToast(
+          `파일 ${fmt(batches.length)}개 분석을 요청했습니다.${skipped ? ` 모든 접수번호가 중복인 파일 ${fmt(skipped)}개를 제외했습니다.` : ''}`,
+        );
+        navigate(progressPath(batches));
+      }
+    } finally {
+      setWorking(false);
+      setPhase('');
+    }
   };
 
   return (
     <main className="page">
       <PageHeader
-        title="민원 Excel 파일을 올려주세요"
-        desc="본부·채널별 파일을 여러 개 한꺼번에 올려도 돼요. 합쳐서 한 번에 분석합니다."
+        title="민원 파일 등록"
+        desc="처리할 엑셀 파일을 올려 주세요. AI 분석이 끝난 민원은 담당자가 검토·승인합니다."
       />
-
       <section
         className={`dropzone ${over ? 'is-over' : ''}`}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setOver(true);
+        onDragOver={(event) => {
+          event.preventDefault();
+          if (!busy && !working) setOver(true);
         }}
         onDragLeave={() => setOver(false)}
         onDrop={onDrop}
@@ -73,13 +170,13 @@ export function UploadPage() {
       >
         <img className="dropzone__icon" src={uploadIcon} width={40} height={40} alt="" />
         <div className="dropzone__text">
-          <p className="dropzone__title">파일이나 폴더를 여기에 끌어다 놓으세요</p>
+          <p className="dropzone__title">엑셀 파일을 여기에 놓아 주세요</p>
           <p className="dropzone__hint">
-            코레일 민원 내보내기 .xlsx 여러 개 가능 · {REQUIRED_HEADERS.join('·')} 열만 있으면 돼요
+            여러 파일을 한 번에 선택할 수 있습니다. .xlsx · 파일당 최대 30MB
           </p>
         </div>
-        <Button variant="secondary" onClick={() => inputRef.current?.click()}>
-          파일 추가
+        <Button disabled={busy || working} onClick={() => inputRef.current?.click()}>
+          파일 선택
         </Button>
         <input
           ref={inputRef}
@@ -87,91 +184,198 @@ export function UploadPage() {
           accept=".xlsx"
           multiple
           hidden
-          onChange={(e) => {
-            addFiles(e.target.files);
-            e.target.value = '';
+          aria-label="민원 엑셀 파일 선택"
+          onChange={(event) => {
+            addFiles(event.currentTarget.files);
+            event.currentTarget.value = '';
           }}
         />
       </section>
 
-      <section className="card" aria-label="올린 파일 목록">
-        <div className="list-head">
-          <p className="list-head__title">
-            올린 파일 {files.length}개 · 분석 가능 {ready.length}개 · 민원 {fmt(total)}건
-          </p>
-          <p className="list-head__note">같은 접수번호가 여러 파일에 있으면 하나로 합쳐요 (중복 {DUPLICATE_COUNT}건)</p>
-        </div>
-        {files.map((f) =>
-          f.error ? (
-            <div key={f.id} className="file-row file-row--error">
-              <span className="file-row__icon" aria-hidden>
-                ▤
-              </span>
-              <div className="file-row__name">
-                <p>{f.name}</p>
-                <p className="file-row__error">{f.error}</p>
-              </div>
-              {mapping?.id === f.id && f.headers?.length ? (
-                <>
-                  <Select
-                    label={`${f.missing?.[0] ?? '질문'} 열 고르기`}
-                    value={mapping.column}
-                    options={f.headers}
-                    onChange={(column) => setMapping({ id: f.id, column })}
-                  />
+      {picked.length > 0 && (
+        <section className="card" aria-labelledby="picked-title" aria-busy={working}>
+          <div className="section-heading">
+            <h2 className="card-title" id="picked-title">
+              추가한 파일 {fmt(picked.length)}개
+            </h2>
+            <label className="option-row">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                ref={(input) => {
+                  if (input) input.indeterminate = pending.length > 0 && !allSelected;
+                }}
+                disabled={busy || working || !selectable.length}
+                onChange={(event) => {
+                  const selected = event.currentTarget.checked;
+                  setPicked((current) =>
+                    current.map((item) => (isSelectable(item) ? { ...item, selected } : item)),
+                  );
+                }}
+              />
+              <span>전체 선택</span>
+            </label>
+          </div>
+          <ul className="picked-files">
+            {picked.map((item) => (
+              <li className="upload-file" key={item.key}>
+                <input
+                  className="upload-file__check"
+                  type="checkbox"
+                  aria-label={`${item.file.name} 분석 대상으로 선택`}
+                  checked={item.selected && isSelectable(item)}
+                  disabled={busy || working || !isSelectable(item)}
+                  onChange={(event) => {
+                    const selected = event.currentTarget.checked;
+                    setPicked((current) =>
+                      current.map((entry) =>
+                        entry.key === item.key ? { ...entry, selected } : entry,
+                      ),
+                    );
+                  }}
+                />
+                <div className="file-meta">
+                  <strong className="file-name">{item.file.name}</strong>
+                  {item.finished && (
+                    <span className="file-counts">
+                      {item.skipped ? '이번 요청에서 모두 중복되어 제외됨' : '분석 요청 완료'}
+                    </span>
+                  )}
+                  {item.error && (
+                    <span className="note-warn" role="alert">
+                      {explainInputError(item.error)}
+                    </span>
+                  )}
+                  {!!item.batch?.errors.length && (!item.finished || item.skipped) && (
+                    <details className="note-warn">
+                      <summary>입력 오류 {fmt(item.batch.errors.length)}건</summary>
+                      {item.batch.errors.slice(0, 100).map((error, index) => (
+                        <p key={index}>
+                          {error.row ? `${error.row}행 · ` : ''}
+                          {error.id ? `${error.id} · ` : ''}
+                          {explainInputError(error.code)}
+                        </p>
+                      ))}
+                    </details>
+                  )}
+                </div>
+                {!item.finished && (
                   <Button
-                    onClick={() => {
-                      dispatch({ type: 'resolveColumns', id: f.id, column: mapping.column });
-                      setMapping(null);
-                      showToast(`"${mapping.column}" 열을 ${f.missing?.[0] ?? '질문'}(으)로 읽어요`);
-                    }}
+                    variant="secondary"
+                    className="btn--sm"
+                    disabled={busy || working}
+                    aria-label={`${item.file.name} 제외`}
+                    onClick={() =>
+                      setPicked((current) => current.filter((entry) => entry.key !== item.key))
+                    }
                   >
-                    이 열로 읽기
+                    제외
                   </Button>
-                </>
-              ) : f.headers?.length ? (
-                <Button variant="secondary" onClick={() => setMapping({ id: f.id, column: f.headers![0] })}>
-                  열 지정
-                </Button>
-              ) : (
-                <button className="file-row__remove" aria-label={`${f.name} 빼기`} onClick={() => dispatch({ type: 'removeFile', id: f.id })}>
-                  ✕
-                </button>
-              )}
-            </div>
-          ) : (
-            <div key={f.id} className="file-row">
-              <span className="file-row__icon" aria-hidden>
-                ▤
-              </span>
-              <p className="file-row__name">{f.name}</p>
-              <p className="file-row__count">{f.count === null ? '읽는 중' : `${fmt(f.count)}건`}</p>
-              <Chip tone={f.count === null ? 'info' : 'ok'}>{f.count === null ? '확인 중' : '읽기 완료'}</Chip>
-              <button
-                className="file-row__remove"
-                aria-label={`${f.name} 빼기`}
-                onClick={() => dispatch({ type: 'removeFile', id: f.id })}
-              >
-                ✕
-              </button>
-            </div>
-          ),
-        )}
-      </section>
-
-      <div className="spacer" />
+                )}
+              </li>
+            ))}
+          </ul>
+          <div className="analysis-start">
+            <span className="note-muted" aria-live="polite">
+              {phase || `선택 ${fmt(pending.length)}개 · 체크한 파일만 등록하고 분석합니다.`}
+            </span>
+            <Button
+              disabled={busy || working || !pending.length}
+              onClick={() => {
+                void start();
+              }}
+            >
+              {working
+                ? '처리 중…'
+                : submitted.length
+                  ? '남은 파일 등록 및 분석'
+                  : '등록 및 분석 시작'}
+            </Button>
+          </div>
+        </section>
+      )}
 
       <div className="footer-bar">
-        <div className="footer-bar__hint">
-          <span className="muted">특정 업무만 다시 돌려야 하나요?</span>
-          <button className="link-strong" onClick={() => showToast('개별 업무 선택 화면은 다음 시안에서 이어져요')}>
-            개별 업무 선택 →
-          </button>
-        </div>
-        <Button disabled={ready.length === 0} onClick={() => navigate('/analysis')}>
-          파일 {ready.length}개 분석 시작
+        <Button variant="secondary" disabled={working} onClick={() => navigate('/review')}>
+          검토함 열기
         </Button>
+        {(submitted.length > 0 || inProgress.length > 0 || lastBatches.length > 0) && (
+          <Button
+            variant="secondary"
+            disabled={working}
+            onClick={() =>
+              navigate(
+                submitted.length
+                  ? progressPath(submitted)
+                  : progressPath(lastBatches.length ? lastBatches : inProgress),
+              )
+            }
+          >
+            분석 진행 보기
+          </Button>
+        )}
       </div>
+      <details className="advanced-settings">
+        <summary>참고 자료·검토자 연결 설정</summary>
+        <div className="upload-settings">
+          <label className="option-row">
+            <input
+              type="checkbox"
+              checked={useExcelReference}
+              disabled={busy || working}
+              onChange={(event) => setUseExcelReference(event.target.checked)}
+            />
+            <span>파일 등록 시 과거 배정을 참고 자료로 준비</span>
+          </label>
+          <Button
+            className="btn--sm"
+            variant="secondary"
+            disabled={busy || working}
+            onClick={() => referenceRef.current?.click()}
+          >
+            참고 자료 추가
+          </Button>
+          <input
+            ref={referenceRef}
+            type="file"
+            accept=".xlsx"
+            hidden
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (file)
+                void perform(async () => {
+                  const result = await api.seed(file);
+                  showToast(
+                    `참고 자료 ${result.registered}건 처리 · 부서 대응 없음 ${result.unmapped}건`,
+                  );
+                  return result;
+                });
+            }}
+          />
+          <label className="field">
+            <span>검토자 토큰</span>
+            <input
+              className="input"
+              type="password"
+              value={token}
+              onChange={(event) => setToken(event.target.value)}
+              placeholder="서버에서 토큰을 설정한 경우"
+            />
+          </label>
+          <Button
+            className="btn--sm"
+            variant="secondary"
+            disabled={busy || working}
+            onClick={() => {
+              sessionStorage.setItem('vocReviewToken', token);
+              void refresh().catch((error: Error) => showToast(error.message));
+            }}
+          >
+            연결 확인
+          </Button>
+        </div>
+      </details>
     </main>
   );
 }

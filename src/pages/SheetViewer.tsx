@@ -1,129 +1,207 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, fmt } from '../components/ui';
 import { OUTPUT_COLUMNS } from '../data/outputColumns';
 import { DEPT_FULL_NAME, TAXONOMY, TAXONOMY_ORDER } from '../data/taxonomy';
-import type { Complaint } from '../types';
+import type { Complaint, SourceRow } from '../types';
 
-/** A, B, … Z, AA … */
 const colLetter = (i: number) => {
-  let s = '';
-  for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
-  return s;
+  let result = '';
+  for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26))
+    result = String.fromCharCode(65 + ((n - 1) % 26)) + result;
+  return result;
 };
+type SheetRow = Pick<Complaint, 'id' | 'record'> &
+  Partial<Pick<Complaint, 'classification' | 'flags'>> &
+  Partial<Pick<SourceRow, 'sourceRow'>>;
 
-/**
- * 정리된 엑셀을 화면에서 바로 열어보는 창.
- * 내려받는 파일과 같은 열(A~O 코레일 양식 + P~W AI 분류)을 그대로 보여줘요.
- */
+/** 페이지 조회용 콜백이 없으면 전달받은 행을 로컬에서 나눈다. */
 export function SheetViewer({
   fileName,
   rows,
   total,
   onDownload,
   onClose,
+  withClassification = true,
+  page,
+  onPageChange,
+  loading = false,
 }: {
   fileName: string;
-  rows: Complaint[];
-  /** 실제 파일에 들어갈 전체 건수 */
+  rows: SheetRow[];
   total: number;
-  onDownload: () => void;
+  onDownload?: () => void;
   onClose: () => void;
+  withClassification?: boolean;
+  page?: number;
+  onPageChange?: (page: number) => void;
+  loading?: boolean;
 }) {
+  const [localPage, setLocalPage] = useState(1);
+  const pageSize = 50;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const current = Math.min(page ?? localPage, pages);
+  const visible = onPageChange ? rows : rows.slice((current - 1) * pageSize, current * pageSize);
+  const move = (next: number) => (onPageChange ? onPageChange(next) : setLocalPage(next));
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
   }, [onClose]);
-
   const columns = [
-    ...OUTPUT_COLUMNS.map((c) => ({ id: c.key as string, header: c.header, masked: !!c.masked, ai: false, width: Math.min(c.width, 36) })),
-    ...TAXONOMY_ORDER.map((k) => ({ id: k as string, header: TAXONOMY[k].label, masked: false, ai: true, width: 12 })),
+    ...OUTPUT_COLUMNS.map((c) => ({
+      id: c.key as string,
+      header: c.header,
+      masked: !!c.masked,
+      classified: false,
+      width: Math.max(100, Math.min(c.width, 44) * 8),
+    })),
+    ...(withClassification
+      ? TAXONOMY_ORDER.map((key) => ({
+          id: key,
+          header: TAXONOMY[key].label,
+          masked: false,
+          classified: true,
+          width: key === 'cause2' || key === 'note' ? 160 : 132,
+        }))
+      : []),
   ];
-
-  const cell = (c: Complaint, id: string) => {
-    if (id in c.record) return c.record[id as keyof typeof c.record];
-    const k = id as (typeof TAXONOMY_ORDER)[number];
-    const v = c.classification[k];
-    return k === 'dept' && v ? DEPT_FULL_NAME[v as keyof typeof DEPT_FULL_NAME] : v;
+  const cell = (row: SheetRow, id: string) => {
+    if (id in row.record) return row.record[id as keyof typeof row.record];
+    const value = row.classification?.[id as keyof NonNullable<SheetRow['classification']>] ?? '';
+    return id === 'dept' && value ? (DEPT_FULL_NAME[value] ?? value) : value;
   };
-
   return (
     <div className="dim dim--modal" onClick={onClose}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sheet-title"
+        aria-busy={loading}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="sheet__head">
-          <span className="sheet__icon" aria-hidden>
-            ▤
-          </span>
           <div className="sheet__title-wrap">
             <h2 id="sheet-title" className="sheet__title">
-              {fileName}
+              {withClassification ? '승인 결과' : '원본 미리보기'}
             </h2>
+            <p className="sheet__meta">{fileName}</p>
             <p className="sheet__meta">
-              민원 목록 시트 · {fmt(total)}행 · A~O 코레일 양식 + P~W AI 분류 · 질문·답변·처리자는 가린 값
+              전체 {fmt(total)}건 ·{' '}
+              {withClassification ? 'A~O 원본 정보 + P~W 확정 분류' : '시스템 양식 A~O 15열'} ·
+              개인정보 가림
             </p>
           </div>
-          <Button variant="secondary" className="btn--sm" onClick={onDownload}>
-            엑셀 내려받기
-          </Button>
+          {onDownload && (
+            <Button variant="secondary" className="btn--sm" onClick={onDownload}>
+              승인 {fmt(total)}건 내려받기
+            </Button>
+          )}
           <button className="drawer__close" aria-label="닫기" onClick={onClose}>
             ✕
           </button>
         </div>
-
         <div className="sheet__grid-wrap">
-          <table className="sheet__grid">
+          <table
+            className="sheet__grid"
+            style={{ width: 64 + columns.reduce((sum, c) => sum + c.width, 0) }}
+          >
+            <colgroup>
+              <col style={{ width: 64 }} />
+              {columns.map((c) => (
+                <col key={c.id} style={{ width: c.width }} />
+              ))}
+            </colgroup>
             <thead>
               <tr className="sheet__letters">
                 <th className="sheet__rownum" />
-                {columns.map((col, i) => (
-                  <th key={col.id}>{colLetter(i)}</th>
+                {columns.map((c, i) => (
+                  <th key={c.id}>{colLetter(i)}</th>
                 ))}
               </tr>
               <tr className="sheet__headers">
                 <th className="sheet__rownum">1</th>
-                {columns.map((col) => (
-                  <th
-                    key={col.id}
-                    className={col.ai ? 'is-ai' : ''}
-                    style={{ minWidth: col.width * 8, maxWidth: col.width * 10 }}
-                  >
-                    {col.ai ? `[AI] ${col.header}` : col.header}
-                    {col.masked && <span className="sheet__mask-tag">가림</span>}
+                {columns.map((c) => (
+                  <th key={c.id} className={c.classified ? 'is-ai' : ''}>
+                    {c.classified ? `[확정] ${c.header}` : c.header}
+                    {c.masked && <span className="sheet__mask-tag">가림</span>}
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {rows.map((c, r) => (
-                <tr key={c.id}>
-                  <th className="sheet__rownum">{r + 2}</th>
-                  {columns.map((col) => {
-                    const value = cell(c, col.id);
-                    const flagged = col.ai && c.flags.includes(col.id as never);
-                    return (
-                      <td
-                        key={col.id}
-                        className={`${flagged ? 'is-flagged' : ''} ${col.masked ? 'is-masked' : ''}`}
-                        style={{ maxWidth: col.width * 10 }}
-                        title={value}
-                      >
-                        {value}
-                      </td>
-                    );
-                  })}
+              {visible.map((row, i) => (
+                <tr key={row.id}>
+                  <th className="sheet__rownum">
+                    {withClassification
+                      ? (current - 1) * pageSize + i + 2
+                      : (row.sourceRow ?? (current - 1) * pageSize + i + 2)}
+                  </th>
+                  {columns.map((c) => (
+                    <td
+                      key={c.id}
+                      title={cell(row, c.id)}
+                      className={
+                        c.classified && row.flags?.includes(c.id as never) ? 'is-flagged' : ''
+                      }
+                    >
+                      {cell(row, c.id)}
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-
         <div className="sheet__foot">
-          <span className="sheet__tab is-active">민원 목록</span>
-          <span className="sheet__tab">분류 기준</span>
-          <span className="spacer" />
-          <span className="note-muted">
-            시연용: 전체 {fmt(total)}건 중 예시 {rows.length}건을 보여줘요. 노란 칸은 검토에서 AI가 자신 없던 칸이에요.
+          <span className="sheet__tab is-active">
+            {withClassification ? '확정 민원' : '시스템 양식'}
           </span>
+          <span className="note-muted">
+            {loading
+              ? '불러오는 중…'
+              : `${fmt(total ? (current - 1) * pageSize + 1 : 0)}–${fmt(Math.min(current * pageSize, total))} / ${fmt(total)}건`}{' '}
+            · {current} / {pages}페이지
+          </span>
+          <div className="pagination">
+            <Button
+              className="btn--sm"
+              variant="secondary"
+              disabled={loading || current === 1}
+              onClick={() => move(1)}
+            >
+              처음
+            </Button>
+            <Button
+              className="btn--sm"
+              variant="secondary"
+              disabled={loading || current === 1}
+              onClick={() => move(current - 1)}
+            >
+              이전
+            </Button>
+            <Button
+              className="btn--sm"
+              variant="secondary"
+              disabled={loading || current === pages}
+              onClick={() => move(current + 1)}
+            >
+              다음
+            </Button>
+            <Button
+              className="btn--sm"
+              variant="secondary"
+              disabled={loading || current === pages}
+              onClick={() => move(pages)}
+            >
+              마지막
+            </Button>
+          </div>
         </div>
       </div>
     </div>
