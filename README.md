@@ -106,10 +106,10 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 로컬 접속 또는 VS Code 포트 전달용으로 실행합니다.
 
 ```bash
-npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+npm run dev -- --host 127.0.0.1
 ```
 
-이 명령은 수신 주소를 VM 내부로 제한하고 포트를 `5173`으로 고정합니다. 외부 주소로 접속하려면 [VM 외부 접속](#vm-외부-접속)의 명령으로 실행합니다.
+이 명령은 수신 주소를 VM 내부로 제한합니다. 포트는 [vite.config.ts](vite.config.ts)에 설정된 `5173`을 사용합니다. 외부 주소로 접속하려면 [VM 외부 접속](#vm-외부-접속)의 명령으로 실행합니다.
 
 | 주소 | 용도 |
 | --- | --- |
@@ -135,8 +135,7 @@ UI와 API를 함께 쓰려면 위 웹 주소로 접속합니다. `index.html`을
 3. 저장소 루트에서 웹 화면을 실행합니다.
 
    ```bash
-   __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=lim-bmw55368.apps.dauai.org \
-     npm run dev -- --host 0.0.0.0 --port 5173 --strictPort
+   npm run dev
    ```
 
 4. VM 상세보기의 **앱 → 웹 → 포트**에 `5173`을 입력하고 저장합니다. 매뉴얼의 `8000`은 파이썬 예제 서버의 포트이며, 이 프로젝트에서 웹 화면을 공개할 포트는 `5173`입니다.
@@ -147,15 +146,14 @@ UI와 API를 함께 쓰려면 위 웹 주소로 접속합니다. `index.html`을
    curl -fsS https://lim-bmw55368.apps.dauai.org/api/health
    ```
 
-실행 명령의 환경 변수는 Vite에 외부 호스트를 허용합니다. 다른 VM에서 실행할 때는 해당 VM의 호스트 이름으로 바꿉니다. [vite.config.ts](vite.config.ts)에 같은 수신 주소·포트·허용 호스트를 이미 설정한 VM에서는 `npm run dev`로도 실행할 수 있습니다.
+[vite.config.ts](vite.config.ts)에는 수신 주소 `0.0.0.0`, 고정 포트 `5173`, 허용 호스트 `lim-bmw55368.apps.dauai.org`가 설정되어 있습니다. 다른 VM의 외부 주소를 사용할 때는 `server.allowedHosts`에 해당 호스트 이름을 추가하거나 `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` 환경 변수로 지정합니다.
 
 ### 백그라운드 실행과 재시작
 
 웹 서버가 실행 중이지 않은 상태에서 저장소 루트에서 실행합니다.
 
 ```bash
-export __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=lim-bmw55368.apps.dauai.org
-nohup npm run dev -- --host 0.0.0.0 --port 5173 --strictPort > ~/korail-vite.log 2>&1 &
+nohup npm run dev > ~/korail-vite.log 2>&1 &
 ```
 
 로그와 포트 사용 상태를 확인합니다.
@@ -237,7 +235,7 @@ export VOC_REVIEW_TOKEN
 | --- | --- |
 | `Port 5173 is already in use` | `ss -ltnp 'sport = :5173'`로 기존 서버를 확인합니다. 해당 프로젝트의 Vite를 정상 종료하고 재실행합니다. VM 연결 포트와 맞춰야 하므로 임의의 다른 포트로 바꾸지 않습니다. |
 | 외부 주소에서 `503` 또는 `the machine behind this app is not reachable` | VM의 연결 포트가 `5173`인지, Vite가 `0.0.0.0:5173`에서 실행 중인지 확인합니다. 내부 웹이 정상이어도 계속 실패하면 플랫폼의 VM 연결 상태를 확인합니다. |
-| `Blocked request. This host ... is not allowed` | 외부 접속 명령의 `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`가 접속 주소의 호스트 이름과 일치하는지 확인합니다. |
+| `Blocked request. This host ... is not allowed` | 접속 주소의 호스트 이름이 [vite.config.ts](vite.config.ts)의 `server.allowedHosts` 또는 `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`에 설정되어 있는지 확인합니다. |
 | 외부 웹은 열리지만 `/api/health`에서 `502`·`503`·`504` 응답 | FastAPI가 `127.0.0.1:8000`에서 실행 중인지, Vite의 `VOC_API_TARGET`이 올바른지 확인합니다. |
 | `401` 또는 검토자 토큰 오류 | 화면에 입력한 토큰과 API의 `VOC_REVIEW_TOKEN`이 일치하는지 확인하고 **연결 확인**을 누릅니다. |
 | 다른 사용자가 올린 파일도 보임 | 현재 공용 저장소를 사용하는 정상 동작입니다. 사용자별 독립 운영에는 계정 인증과 데이터 분리가 필요합니다. |
