@@ -1,0 +1,57 @@
+.reference-setup, .reference-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.reference-setup {
+  justify-content: space-between;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px 22px;
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+.reference-setup strong { margin-right: 10px; }
+.reference-setup p { font: var(--t-aux); color: var(--muted); margin: 5px 0 0; }
+.reference-setup p[role=alert] { color: var(--bad); }
+.reference-setup progress { width: 100%; accent-color: var(--accent); }
+.reference-toggle {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: var(--t-body);
+  cursor: pointer;
+}
+.reference-toggle-label {
+  margin-left: auto;
+  color: var(--accent);
+  font: var(--t-aux);
+}
+.reference-toggle-label::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 3px 9px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.reference-toggle[aria-expanded=true] .reference-toggle-label::after {
+  transform: rotate(225deg);
+  margin-bottom: 0;
+}
+#reference-content:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}

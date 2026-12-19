@@ -36,8 +36,9 @@ from .analysis import (
     search_similar_cases,
 )
 from .excel import read_voc_workbook
-from .masking import MaskingUnavailable, masking_mode
+from .masking import MaskingUnavailable, masking_mode, masking_status
 from .monthly_report import MONTH_PATTERN, get_monthly_report
+from .reference_import import ReferenceImport
 from .review.service import ReviewService
 from .similarity import SimilarityService
 from .stats import get_stats, seasonal_stats
@@ -52,6 +53,7 @@ class AnalyzeRequest(RequestModel):
     receiptNos: list[str] = Field(default_factory=list)
     limit: int | None = Field(default=None, ge=1, le=12500)
     withSimilarity: bool = False
+    skipAnalyzed: bool = False
 
 
 class ReviewPatch(RequestModel):
@@ -134,6 +136,18 @@ def create_app(directory: str | Path | None = None, analyzer=None, encoder=None)
     )
     stops, task_lock = {}, threading.Lock()
 
+    index_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voc-index")
+
+    def build_index(rebuild=False):
+        try:
+            similarity.prepare(rebuild)
+        except Exception:
+            logging.getLogger(__name__).exception("참고 자료 벡터 생성 실패")
+
+    similarity.on_change = lambda: index_worker.submit(build_index)
+
+    imports = ReferenceImport(similarity)
+
     def flush_index():
         try:
             similarity.sync()
@@ -150,11 +164,14 @@ def create_app(directory: str | Path | None = None, analyzer=None, encoder=None)
         with storage.connect(review=True) as db:
             db.execute("UPDATE deliveries SET status='unknown' WHERE status='sending'")
         flush_index()
+        similarity.on_change()
         yield
         with task_lock:
             for event in stops.values():
                 event.set()
         executor.shutdown(wait=True)
+        imports.close()
+        index_worker.shutdown(wait=True)
 
     app = FastAPI(title="KORAIL VOC 2안 베타", lifespan=lifespan)
     app.state.storage, app.state.review, app.state.similarity = (
@@ -193,7 +210,7 @@ def create_app(directory: str | Path | None = None, analyzer=None, encoder=None)
             "catalogHash": storage.catalog_hash,
             "authentication": "token"
             if os.getenv("VOC_REVIEW_TOKEN")
-            else "local-only",
+            else ("public-demo" if os.getenv("VOC_PUBLIC_DEMO") == "1" else "local-only"),
             "mailEnabled": os.getenv("VOC_ENABLE_MAIL") == "1",
         }
 
@@ -275,9 +292,9 @@ def create_app(directory: str | Path | None = None, analyzer=None, encoder=None)
             else 0,
         )
 
-    def run_analysis(batch_id, targets, with_similarity, stop):
+    def run_analysis(batch_id, targets, with_similarity, stop, completed=0):
         storage.update_batch(batch_id, status="running", concurrency=concurrency)
-        done, failed, errors = 0, 0, []
+        done, failed, errors = completed, 0, []
         # 엑셀 캐시를 먼저 데워 첫 동시 요청들이 같은 파일을 중복 파싱하지 않게 한다.
         try:
             if targets and not stop.is_set():
@@ -355,9 +372,15 @@ def create_app(directory: str | Path | None = None, analyzer=None, encoder=None)
                 raise HTTPException(503, str(exc)) from exc
         stop = threading.Event()
         with task_lock:
+            targets = list(dict.fromkeys(targets))
+            prior = storage.analyzed_ids() if body.skipAnalyzed else set()
+            remaining = [key for key in targets if key not in prior]
+            completed = len(targets) - len(remaining)
             claimed = storage.claim_batch(batch_id, targets)
+            if completed:
+                claimed = storage.update_batch(batch_id, done=completed)
             stops[batch_id] = stop
-            executor.submit(run_analysis, batch_id, targets, body.withSimilarity, stop)
+            executor.submit(run_analysis, batch_id, remaining, body.withSimilarity, stop, completed)
         return claimed
 
     @app.post("/api/batches/{batch_id}/stop", dependencies=[Depends(reviewer)])
@@ -370,13 +393,27 @@ def create_app(directory: str | Path | None = None, analyzer=None, encoder=None)
                 return storage.update_batch(batch_id, stopRequested=True)
         return batch
 
-    @app.post("/api/reference-cases", dependencies=[Depends(reviewer)])
+    @app.get("/api/reference-cases/status", dependencies=[Depends(reviewer)])
+    def reference_status():
+        return similarity.index_status() | {"job": imports.status(), "masking": masking_status()}
+
+    @app.post("/api/reference-cases/control/{action}", dependencies=[Depends(reviewer)])
+    def reference_control(action: Literal["pause", "resume", "cancel"]):
+        return imports.control(action)
+
+    @app.post("/api/reference-cases/rebuild", dependencies=[Depends(reviewer)], status_code=202)
+    def rebuild_reference():
+        if imports.active:
+            raise Conflict("과거 민원 등록 중에는 재구축할 수 없습니다.")
+        index_worker.submit(build_index, True)
+        return {"queued": True}
+
+    @app.post("/api/reference-cases", dependencies=[Depends(reviewer)], status_code=202)
     async def seed_cases(file: UploadFile = File()):
         data = await file.read(30 * 1024 * 1024 + 1)
         if len(data) > 30 * 1024 * 1024:
             raise ValueError("파일은 30MB 이하여야 합니다.")
-        parsed = await run_in_threadpool(read_voc_workbook, data, storage.catalog)
-        return await run_in_threadpool(similarity.seed, parsed)
+        return await run_in_threadpool(imports.submit, data)
 
     @app.post("/api/review/reset", dependencies=[Depends(reviewer)])
     def reset_inbox():

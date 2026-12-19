@@ -224,7 +224,7 @@ def test_mail_is_disabled_even_if_smtp_is_configured(tmp_path, monkeypatch):
         assert app.state.review.deliveries() == []
 
 
-def test_large_reference_pool_is_filtered_before_embedding(services):
+def test_large_reference_pool_is_searched_in_full(services):
     storage, review, similarity = services
     records = [
         record_for(str(n), question=f"부산역 화장실 파손 확인 요청 {n}")
@@ -242,8 +242,8 @@ def test_large_reference_pool_is_filtered_before_embedding(services):
         "receivedAt": "2026-11-17T09:00:00+09:00",
     }
     result = similarity.find_similar_cases("query", query, {}, threshold=0)
-    assert result["prefiltered"] is True
-    assert result["examinedCases"] == 3
+    assert result["prefiltered"] is False
+    assert result["examinedCases"] == 123
     assert result["comparableCount"] == 3
 
 
@@ -423,3 +423,59 @@ def test_reference_only_department_labels_remain_searchable_without_votes(servic
     assert result["departmentCounts"] == {"시설": 1}
     excluded = {r["department"] for r in result["candidates"] if not r["comparable"]}
     assert excluded == {"공단 이관", "안전보건처 (확인 필요)"}
+
+
+def test_index_reuses_vectors_and_refreshes_changed_text(services):
+    storage, review, similarity = services
+
+    class CountingEncoder(FakeEncoder):
+        count = 0
+
+        def encode(self, texts, **kwargs):
+            self.count += len(texts)
+            return super().encode(texts, **kwargs)
+
+    encoder = CountingEncoder()
+    similarity._model = encoder
+    records = beta_records()[:3]
+
+    def seed():
+        similarity.seed(read_voc_workbook(workbook(storage.catalog, records), storage.catalog))
+        similarity.prepare()
+
+    seed()
+    assert encoder.count == 3
+    assert similarity.index_status()["ready"] == 3
+    records[0]["deptPath"] = "전기처"
+    seed()
+    assert encoder.count == 3
+    records[0]["question"] = "역 승강장 조명이 고장났습니다."
+    seed()
+    assert encoder.count == 4
+    restored = type(similarity)(storage, review, encoder)
+    restored.prepare()
+    assert restored.index_status()["vectors"] == 3
+    assert encoder.count == 4
+    restored.prepare(rebuild=True)
+    assert encoder.count == 7
+
+
+def test_reference_api_prepares_index_without_search(tmp_path):
+    app = create_app(tmp_path, FakeQwen(), FakeEncoder())
+    with TestClient(app) as client:
+        data = workbook(app.state.storage.catalog, beta_records()[:3])
+        response = client.post("/api/reference-cases", files={"file": ("past.xlsx", data)})
+        assert response.status_code == 202
+        import time
+        for _ in range(500):
+            job = client.get("/api/reference-cases/status").json()["job"]
+            if job["phase"] == "done":
+                break
+            time.sleep(0.01)
+        assert job["registered"] == 3
+        assert client.post("/api/reference-cases", files={"file": ("copy.xlsx", data)}).status_code == 409
+        assert not (tmp_path / "reference.pending").exists()
+    # Lifespan shutdown waits for all queued builds.
+    status = app.state.similarity.index_status()
+    assert status["ready"] == status["total"] == status["vectors"] == 3
+    assert status["error"] is None

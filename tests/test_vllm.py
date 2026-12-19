@@ -145,3 +145,45 @@ def test_unavailable_engine_does_not_claim_or_fail_whole_batch(tmp_path):
             == "ready"
         )
         assert app.state.storage.intake_summary()["analyzedCount"] == 0
+
+
+def test_skip_analyzed_preserves_saved_results_and_counts_full_batch(tmp_path):
+    app = create_app(tmp_path, FakeQwen(), FakeEncoder())
+    store = app.state.storage
+    batch = register(store, [record_for("a"), record_for("b")])
+    first = analyze_complaint(store, FakeQwen(), app.state.similarity, "a")
+    app.state.review.ensure(first)
+    with TestClient(app) as client:
+        url = f"/api/batches/{batch['id']}"
+        response = client.post(url + "/analyze", json={"skipAnalyzed": True})
+        assert response.json()["done"] == 1
+        for _ in range(500):
+            result = client.get(url + "/progress").json()
+            if result["status"] == "completed":
+                break
+            time.sleep(0.01)
+        assert result["done"] == 2 and result["percent"] == 100
+        assert store.latest_analysis("a")["analysisId"] == first["analysisId"]
+        assert store.latest_analysis("b")
+
+
+def test_evaluation_hides_labels_and_does_not_change_review_data(services):
+    from backend.evaluate_vllm import samples
+    from backend.excel import read_voc_workbook
+
+    storage, review, similar = services
+    historical = record_for("history")
+    parsed = read_voc_workbook(workbook(storage.catalog, [historical]), storage.catalog)
+    similar.seed(parsed)
+    register(storage)
+    saved = analyze_complaint(storage, FakeQwen(), similar, "0001")
+    review.ensure(saved)
+    jobs, counts = samples(storage.directory, 1, 1, 42)
+    assert len(jobs) == 2
+    assert counts == {"시설": 1}
+    for inputs, label, prior in jobs:
+        assert set(inputs.original("test")) == {"title", "question"}
+        assert (label is None) != (prior is None)
+        assert inputs.save_analysis("test", {"ok": True}) == {"ok": True}
+    assert storage.analyzed_ids() == {"0001"}
+    assert storage.latest_analysis("0001")["analysisId"] == saved["analysisId"]

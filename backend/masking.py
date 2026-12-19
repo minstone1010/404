@@ -21,15 +21,68 @@ def masking_mode() -> str:
     return mode
 
 
+def masking_device():
+    if masking_mode() == "rules":
+        return "rules"
+    import torch
+
+    return os.getenv("VOC_MASKING_DEVICE") or (
+        "cuda" if torch.cuda.is_available() else "cpu"
+    )
+
+
+def gpu_setting(name, default, maximum):
+    value = int(os.getenv(name, str(default)))
+    if not 1 <= value <= maximum:
+        raise ValueError(f"{name} must be between 1 and {maximum}")
+    return value
+
+
+def reference_batch_size(cpu_default=16):
+    if masking_device().startswith("cuda"):
+        return gpu_setting("VOC_GPU_RECORDS", 128, 512)
+    return cpu_default
+
+
+def masking_status():
+    detector = getattr(_engine, "base", None)
+    if detector is None:
+        device = masking_device()
+        if device == "rules":
+            return None
+        return {
+            "device": device,
+            "batchSize": gpu_setting("VOC_GPU_BATCH", 64, 256)
+            if device.startswith("cuda")
+            else 8,
+            "tokenBudget": gpu_setting("VOC_GPU_TOKENS", 8192, 65536)
+            if device.startswith("cuda")
+            else 8192,
+        }
+    return {
+        "device": str(detector.device),
+        "batchSize": detector.batch_size,
+        "tokenBudget": detector.token_budget,
+    }
+
+
 def _load_engine():
     # 지연 로딩으로 서버 시작 시 모델을 중복 적재하지 않는다.
     import torch
 
     from masking.이름개선_20261026.runtime_names import NameImproved
 
-    device = os.getenv("VOC_MASKING_DEVICE") or (
-        "cuda" if torch.cuda.is_available() else "cpu"
-    )
+    device = masking_device()
+    if device.startswith("cuda"):
+        if not torch.cuda.is_available():
+            raise MaskingUnavailable("CUDA 환경을 확인하세요.")
+        with torch.cuda.device(torch.device(device).index or 0):
+            engine = NameImproved(device=device)
+            for detector in (engine.base, engine.expert):
+                if detector is not None:
+                    detector.batch_size = gpu_setting("VOC_GPU_BATCH", 64, 256)
+                    detector.token_budget = gpu_setting("VOC_GPU_TOKENS", 8192, 65536)
+            return engine
     return NameImproved(device=device)
 
 
@@ -79,3 +132,46 @@ def mask_record(record: dict) -> dict:
         )
     result["handler"] = "[처리자]" if handler else ""
     return result
+
+
+def mask_reference_records(records):
+    """Keep only searchable text and dates. Never persist historical answers or handlers."""
+    global _engine
+    pairs = []
+    for record in records:
+        handler = record.get("handler")
+        pairs.append(
+            [
+                record[key].replace(handler, "[처리자]") if handler else record[key]
+                for key in ("title", "question")
+            ]
+        )
+    texts = list(dict.fromkeys(t for pair in pairs for t in pair if t))
+    masked = {"": ""}
+    if masking_mode() == "rules":
+        masked.update((t, _mask_rules(t)) for t in texts)
+    else:
+        from masking.engine import mask_text as replace_spans
+
+        width = (
+            reference_batch_size() * 2 if masking_device().startswith("cuda") else 16
+        )
+        for start in range(0, len(texts), width):
+            batch = texts[start : start + width]
+            with _engine_lock:
+                try:
+                    if _engine is None:
+                        _engine = _load_engine()
+                    spans = (
+                        _engine.detect_many(batch)
+                        if hasattr(_engine, "detect_many")
+                        else [_engine.detect(t) for t in batch]
+                    )
+                    for t, hits in zip(batch, spans, strict=True):
+                        masked[t] = _mask_rules(replace_spans(t, hits))
+                except Exception:
+                    raise MaskingUnavailable("과거 민원 마스킹 실패") from None
+    return [
+        {"title": masked[t], "question": masked[q], "receivedAt": r["receivedAt"]}
+        for r, (t, q) in zip(records, pairs, strict=True)
+    ]

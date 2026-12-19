@@ -1,3 +1,4 @@
+import { AnalysisEta } from './AnalysisEta';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, Chip, fmt, PageHeader, ProgressBar } from '../components/ui';
@@ -23,6 +24,23 @@ function percentComplete(processed: number, total: number) {
 }
 
 export function AnalysisPage() {
+  const [search] = useSearchParams();
+  const navigate = useNavigate();
+  return (
+    <main className="page">
+      <PageHeader
+        title="AI 분석 진행 상황"
+        desc="분석이 끝난 민원부터 검토함에서 확인할 수 있습니다."
+      />
+      <AnalysisPanel batchIds={[...new Set(search.getAll('batch'))].join(',')} />
+      <Button variant="secondary" onClick={() => navigate('/')}>
+        새 파일 등록
+      </Button>
+    </main>
+  );
+}
+
+export function AnalysisPanel({ batchIds }: { batchIds: string }) {
   const { refresh, showToast, busy, perform } = useStore();
   const [progress, setProgress] = useState<Batch[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -31,14 +49,13 @@ export function AnalysisPage() {
   const [preview, setPreview] = useState<{ batch: Batch; data: SourcePage }>();
   const [previewLoading, setPreviewLoading] = useState(false);
   const previewRequest = useRef(0);
-  const [search] = useSearchParams();
   const navigate = useNavigate();
   useEffect(() => {
     let active = true;
     let timer: number | undefined;
     const poll = async () => {
       try {
-        let ids = [...new Set(search.getAll('batch'))];
+        let ids = batchIds ? batchIds.split(',') : [];
         if (!ids.length) {
           const batches = await api.batches();
           const activeBatches = batches.filter((b) => ['queued', 'running'].includes(b.status));
@@ -74,7 +91,7 @@ export function AnalysisPage() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [refresh, showToast, search, retryVersion]);
+  }, [refresh, batchIds, retryVersion]);
   const loadPreview = async (batch: Batch, page = 1) => {
     const requestId = ++previewRequest.current;
     setPreviewLoading(true);
@@ -91,17 +108,32 @@ export function AnalysisPage() {
   const success = progress.reduce((count, file) => count + file.done, 0);
   const failed = progress.reduce((count, file) => count + file.failed, 0);
   const overall = percentComplete(success + failed, total);
+  const running = progress.some((b) => b.status === 'running');
+  const queued = progress.some((b) => b.status === 'queued');
+  const interrupted = progress.some((b) => b.status === 'interrupted');
+  const complete = total > 0 && success === total && !running && !queued && !interrupted;
+  const label = running
+    ? '분석 중'
+    : queued
+      ? '대기 중'
+      : interrupted
+        ? '분석 중단'
+        : failed
+          ? '일부 실패'
+          : complete
+            ? '분석 완료'
+            : '등록 완료';
+  const multiple = progress.length > 1;
   return (
-    <main className="page">
-      <PageHeader
-        title="AI 분석 진행 상황"
-        desc="파일별 처리 현황입니다. 분석이 끝난 민원부터 검토함에서 확인할 수 있습니다."
-      />
+    <>
       {loadError && (
         <section className="card">
           <p className="empty" role="alert">
             {loadError}
           </p>
+          <Button variant="secondary" onClick={() => setRetryVersion((v) => v + 1)}>
+            다시 연결
+          </Button>
         </section>
       )}
       {progress.length === 0 ? (
@@ -113,53 +145,111 @@ export function AnalysisPage() {
           </section>
         )
       ) : (
-        <>
-          <section className="card analysis-overview" aria-labelledby="analysis-total-title">
-            <div className="analysis-heading">
-              <h2 id="analysis-total-title" className="card-title">
-                전체 진행률 · 파일 {fmt(progress.length)}개
-              </h2>
-              <strong className="analysis-percent">{fmt(overall)}%</strong>
+        <section className="card live-analysis" aria-labelledby="analysis-total-title">
+          <div className="analysis-heading live-heading">
+            <h2 id="analysis-total-title" className="card-title">
+              AI 분석 진행 상황
+            </h2>
+            <Chip tone={complete ? 'ok' : interrupted || failed ? 'warn' : 'info'}>
+              ● {label}
+            </Chip>
+          </div>
+          <div>
+            <div className="live-summary">
+              <div className="live-name">
+                <svg
+                  width="21"
+                  height="25"
+                  viewBox="0 0 24 28"
+                  aria-hidden="true"
+                  fill="none"
+                  stroke="var(--ok)"
+                  strokeWidth="2"
+                  strokeLinejoin="round"
+                >
+                  <path d="M3 1h11l7 7v18H3zM14 1v7h7M8 12l8 10m0-10L8 22" />
+                </svg>
+                {multiple ? `전체 파일 ${fmt(progress.length)}개` : progress[0].name}
+                {!multiple && (
+                  <button
+                    type="button"
+                    className="live-preview"
+                    disabled={previewLoading || !progress[0].count}
+                    onClick={() => void loadPreview(progress[0])}
+                  >
+                    원본 미리보기
+                  </button>
+                )}
+              </div>
+              <div className="live-rate">
+                <strong style={{ color: complete ? 'var(--ok)' : 'var(--accent)' }}>
+                  {overall}%
+                </strong>
+                <span>
+                  {fmt(success + failed)} / {fmt(total)}건 처리
+                </span>
+                {!loadError && <AnalysisEta batches={progress} />}
+              </div>
+              <ProgressBar
+                label="전체 진행률"
+                percent={overall}
+                height={12}
+                color={complete ? 'var(--ok)' : 'linear-gradient(90deg,#1767b9,#3384ed)'}
+              />
+              <div className="live-counts">
+                <span>
+                  성공 <b>{fmt(success)}건</b>
+                </span>
+                <span>
+                  {interrupted && !running && !queued ? '미처리' : '대기'}{' '}
+                  <b>{fmt(Math.max(0, total - success - failed))}건</b>
+                </span>
+                <span>
+                  실패 <b>{fmt(failed)}건</b>
+                </span>
+              </div>
             </div>
-            <ProgressBar label="전체 진행률" percent={overall} height={8} />
-            <p className="note-muted">
-              전체 {fmt(total)}건 중 {fmt(success + failed)}건 처리 · 성공 {fmt(success)}건 · 실패{' '}
-              {fmt(failed)}건
-            </p>
-          </section>
-          <section className="card analysis-files" aria-label="파일별 진행률">
             {progress.map((p) => {
               const percentage = percentComplete(p.done + p.failed, p.targets.length);
               return (
                 <section className="analysis-file" key={p.id}>
-                  <div className="analysis-heading">
-                    <h3 className="file-name">{p.name}</h3>
-                    <div className="analysis-status">
-                      <Chip tone={p.failed ? 'warn' : 'info'}>
-                        {statusLabels[p.status] ?? p.status}
-                      </Chip>
-                      <strong className="analysis-percent">{fmt(percentage)}%</strong>
-                    </div>
-                  </div>
-                  <ProgressBar label={`${p.name} 진행률`} percent={percentage} height={8} />
-                  <div className="analysis-counts note-muted">
-                    <span>대상 {fmt(p.targets.length)}건</span>
-                    <span>성공 {fmt(p.done)}건</span>
-                    <span>실패 {fmt(p.failed)}건</span>
-                    {(p.count ?? 0) > p.targets.length && (
-                      <span>대상 외 {fmt((p.count ?? 0) - p.targets.length)}건</span>
-                    )}
-                  </div>
+                  {multiple && (
+                    <>
+                      <div className="analysis-heading">
+                        <h3 className="file-name">{p.name}</h3>
+                        <div className="analysis-status">
+                          <Chip tone={p.failed ? 'warn' : 'info'}>
+                            {statusLabels[p.status] ?? p.status}
+                          </Chip>
+                          <strong className="analysis-percent">{fmt(percentage)}%</strong>
+                        </div>
+                      </div>
+                      <ProgressBar label={`${p.name} 진행률`} percent={percentage} height={8} />
+                      <div className="analysis-counts note-muted">
+                        <span>대상 {fmt(p.targets.length)}건</span>
+                        <span>성공 {fmt(p.done)}건</span>
+                        <span>실패 {fmt(p.failed)}건</span>
+                        {(p.count ?? 0) > p.targets.length && (
+                          <span>대상 외 {fmt((p.count ?? 0) - p.targets.length)}건</span>
+                        )}
+                      </div>
+                    </>
+                  )}
                   <div className="analysis-actions">
-                    <Button
-                      variant="secondary"
-                      disabled={!p.count || previewLoading}
-                      onClick={() => {
-                        void loadPreview(p);
-                      }}
-                    >
-                      원본 {fmt(p.count ?? 0)}건 미리보기
-                    </Button>
+                    {!multiple && (
+                      <span className="note-muted">분석이 끝난 민원부터 검토할 수 있습니다.</span>
+                    )}
+                    {multiple && (
+                      <Button
+                        variant="secondary"
+                        disabled={!p.count || previewLoading}
+                        onClick={() => {
+                          void loadPreview(p);
+                        }}
+                      >
+                        원본 {fmt(p.count ?? 0)}건 미리보기
+                      </Button>
+                    )}
                     {['queued', 'running'].includes(p.status) && (
                       <Button
                         variant="secondary"
@@ -185,6 +275,9 @@ export function AnalysisPage() {
                       >
                         이 파일 다시 분석
                       </Button>
+                    )}
+                    {!multiple && (
+                      <Button onClick={() => navigate('/review')}>검토함 열기 →</Button>
                     )}
                   </div>
                   {!!p.errors.length && (
@@ -212,15 +305,15 @@ export function AnalysisPage() {
                 </section>
               );
             })}
-          </section>
-        </>
+            {multiple && (
+              <div className="analysis-actions analysis-file">
+                <span className="note-muted">분석이 끝난 민원부터 검토할 수 있습니다.</span>
+                <Button onClick={() => navigate('/review')}>검토함 열기 →</Button>
+              </div>
+            )}
+          </div>
+        </section>
       )}
-      <div className="footer-bar">
-        <Button variant="secondary" onClick={() => navigate('/')}>
-          새 파일 등록
-        </Button>
-        <Button onClick={() => navigate('/review')}>검토함으로</Button>
-      </div>
       {preview && (
         <SheetViewer
           fileName={preview.batch.name}
@@ -239,6 +332,6 @@ export function AnalysisPage() {
           }}
         />
       )}
-    </main>
+    </>
   );
 }

@@ -31,4 +31,5 @@ __pycache__/
 *.egg-info/
 .env
 .venv/
+.venv-gpu/
 dist-single/

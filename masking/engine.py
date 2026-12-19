@@ -68,6 +68,7 @@ class Masker:
     def __init__(self, model_dir=None, *, rules_only=False, device='cpu', batch_size=8):
         self.model=None
         self.batch_size=batch_size
+        self.token_budget = 8192
         if rules_only: return
         if not model_dir or not Path(model_dir).is_dir():
             raise FileNotFoundError('학습 모델 폴더가 필요합니다. README의 학습/반입 절차를 확인하세요. 규칙만 사용하려면 --rules-only를 명시하세요.')
@@ -85,24 +86,114 @@ class Masker:
 
     def model_spans(self,text):
         if self.model is None or not text: return []
-        torch=self.torch
-        encoded=self.tokenizer(text,truncation=True,max_length=self.max_length,stride=min(96,self.max_length//3),return_overflowing_tokens=True,return_offsets_mapping=True)
-        # Fuse duplicate token logits across windows BEFORE BIO decoding.
-        votes={}
-        for start in range(0,len(encoded['input_ids']),self.batch_size):
-            features=[{k:encoded[k][i] for k in self.tokenizer.model_input_names if k in encoded} for i in range(start,min(start+self.batch_size,len(encoded['input_ids'])))]
-            inputs=self.tokenizer.pad(features,padding=True,return_tensors='pt').to(self.device)
-            with torch.inference_mode(): probs=self.model(**inputs).logits.softmax(-1).cpu()
-            for j,i in enumerate(range(start,min(start+self.batch_size,len(encoded['input_ids'])))):
-                offsets=encoded['offset_mapping'][i]
-                for k,(a,b) in enumerate(offsets):
-                    if a==b: continue
-                    weight=min(k+1,len(offsets)-k,32)
-                    old,total=votes.get((a,b),(torch.zeros(probs.shape[-1]),0))
-                    votes[a,b]=(old+probs[j,k]*weight,total+weight)
-        found=[]; current=None
-        for (a,b),(prob,total) in sorted(votes.items()):
-            prob=prob/total; idx=int(prob.argmax()); label=self.model.config.id2label[idx]; score=float(prob[idx])
+        return self.model_spans_many([text])[0]
+
+    def model_spans_many(self, texts):
+        return self.predict_many(texts, [self])[0]
+
+    def _batch_windows(self, lengths):
+        # Bound both padding overhead and GPU activation memory.
+        order = sorted(range(len(lengths)), key=lengths.__getitem__)
+        start = 0
+        while start < len(order):
+            limit = max(16, lengths[order[start]] * 1.25)
+            end = start + 1
+            while end < len(order) and end - start < self.batch_size:
+                length = lengths[order[end]]
+                padded = (length + 7) // 8 * 8
+                if length > limit or padded * (end - start + 1) > self.token_budget:
+                    break
+                end += 1
+            yield order[start:end]
+            start = end
+
+    def _forward(self, encoded, indices, detectors):
+        features = [
+            {k: encoded[k][i] for k in self.tokenizer.model_input_names if k in encoded}
+            for i in indices
+        ]
+        inputs = self.tokenizer.pad(
+            features, padding=True, return_tensors="pt",
+            pad_to_multiple_of=8 if self.device.type == "cuda" else None,
+        ).to(self.device)
+        # A single input transfer and a single result transfer for both models.
+        with self.torch.inference_mode():
+            outputs = [m.model(**inputs).logits.float().softmax(-1) for m in detectors]
+            widths = [out.shape[-1] for out in outputs]
+            joined = self.torch.cat(outputs, dim=-1) if len(outputs) > 1 else outputs[0]
+            return [p.numpy() for p in joined.cpu().split(widths, dim=-1)]
+
+    def _infer_windows(self, encoded, indices, detectors):
+        try:
+            result = self._forward(encoded, indices, detectors)
+        except self.torch.cuda.OutOfMemoryError:
+            if self.device.type != "cuda" or len(indices) == 1:
+                raise
+        else:
+            yield indices, result
+            return
+        # Leave the exception frame before releasing cached blocks and retrying.
+        self.torch.cuda.empty_cache()
+        half = len(indices) // 2
+        self.batch_size = min(self.batch_size, half)
+        for start in range(0, len(indices), half):
+            yield from self._infer_windows(encoded, indices[start:start + half], detectors)
+
+    def predict_many(self, texts, detectors):
+        """Detectors must share tokenization, device and input conventions."""
+        import numpy as np
+
+        if not texts:
+            return [[] for _ in detectors]
+        encoded = self.tokenizer(
+            texts, truncation=True, max_length=self.max_length,
+            stride=min(96, self.max_length // 3), return_overflowing_tokens=True,
+            return_offsets_mapping=True,
+        )
+        votes = [[{} for _ in texts] for _ in detectors]
+        lengths = list(map(len, encoded["input_ids"]))
+        for group in self._batch_windows(lengths):
+            for indices, results in self._infer_windows(encoded, group, detectors):
+                for j, i in enumerate(indices):
+                    doc_id = encoded["overflow_to_sample_mapping"][i]
+                    offsets = encoded["offset_mapping"][i]
+                    positions = np.arange(len(offsets))
+                    weights = np.minimum(np.minimum(positions + 1, len(offsets) - positions), 32)
+                    for docs, probs in zip(votes, results, strict=True):
+                        doc = docs[doc_id]
+                        weighted = probs[j, :len(offsets)] * weights[:, None].astype(np.float32)
+                        for k, (a, b) in enumerate(offsets):
+                            if a == b:
+                                continue
+                            weight = int(weights[k])
+                            if (a, b) in doc:
+                                old, total = doc[a, b]
+                                doc[a, b] = (old + weighted[k], total + weight)
+                            else:
+                                doc[a, b] = (weighted[k], weight)
+        return [
+            [model._decode_votes(text, doc) for text, doc in zip(texts, docs, strict=True)]
+            for model, docs in zip(detectors, votes, strict=True)
+        ]
+
+    def _decode_votes(self, text, votes):
+        import numpy as np
+
+        found = []
+        current = None
+        if not votes:
+            self.last_token_probs = {}
+            return found
+        offsets = sorted(votes)
+        sums, counts = zip(*(votes[key] for key in offsets))
+        probs = np.stack(sums) / np.asarray(counts, dtype=np.float32)[:, None]
+        indices = probs.argmax(axis=1)
+        # The optional LLM variant uses the full distribution for its support test.
+        if not getattr(self, "discard_token_probs", False):
+            self.last_token_probs = dict(zip(offsets, self.torch.from_numpy(probs)))
+        for (a, b), idx, prob in zip(offsets, indices, probs):
+            label = self.model.config.id2label[int(idx)]
+            score = float(prob[idx])
             if label=='O':
                 if current: found.append(current); current=None
                 continue
@@ -113,7 +204,6 @@ class Masker:
                 if current: found.append(current)
                 current=Span(a,b,kind,score,'model')
         if current: found.append(current)
-        self.last_token_probs={offset:prob/total for offset,(prob,total) in votes.items()}
         return found
 
     def hybrid_spans(self,text):

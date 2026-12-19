@@ -25,6 +25,8 @@ function stableJson(value: unknown): string {
 }
 let expectedCatalogHash: Promise<string> | undefined;
 
+export class ReviewerAuthError extends Error {}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = sessionStorage.getItem('vocReviewToken');
   const timeout = !init?.signal && (!init?.method || init.method === 'GET')
@@ -44,6 +46,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       }
       throw new Error(`서버 응답을 읽을 수 없습니다 (HTTP ${response.status}).`);
     });
+    if (response.status === 401) throw new ReviewerAuthError(body?.detail || "검토자 토큰을 확인하세요.");
     if (!response.ok) {
       throw new Error(
         typeof body?.detail === 'string' ? body.detail : JSON.stringify(body?.detail ?? body),
@@ -81,17 +84,16 @@ export const api = {
   intakeSummary: () => request<IntakeSummary>('/intake/summary'),
   sourcePage: (id: string, page: number) =>
     request<SourcePage>(`/batches/${encodeURIComponent(id)}/records?page=${page}&pageSize=50`),
-  upload: (file: File, receiptNos = '', useExcelReference = true) => {
+  upload: (file: File) => {
     const form = new FormData();
     form.append('file', file);
-    form.append('receiptNos', receiptNos);
-    form.append('useExcelReference', String(useExcelReference));
+    form.append('useExcelReference', 'false');
     return request<Batch>('/batches', { method: 'POST', body: form });
   },
   seed: (file: File) => {
     const form = new FormData();
     form.append('file', file);
-    return request<{ registered: number; unmapped: number }>('/reference-cases', {
+    return request<{ accepted: boolean }>('/reference-cases', {
       method: 'POST',
       body: form,
     });

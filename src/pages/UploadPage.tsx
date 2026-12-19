@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { AnalysisPanel } from './AnalysisPage';
+import { ReferenceSetup } from './ReferenceSetup';
 import uploadIcon from '../assets/icon-upload.svg';
 import { Button, fmt, PageHeader } from '../components/ui';
 import { api } from '../lib/api';
@@ -27,17 +29,14 @@ function progressPath(batches: Batch[]): string {
 }
 
 export function UploadPage() {
-  const { files, busy, perform, refresh, showToast } = useStore();
+  const { files, busy, perform, showToast } = useStore();
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
-  const referenceRef = useRef<HTMLInputElement>(null);
   const mounted = useRef(false);
   const [picked, setPicked] = useState<PickedFile[]>([]);
   const [over, setOver] = useState(false);
   const [working, setWorking] = useState(false);
   const [phase, setPhase] = useState('');
-  const [useExcelReference, setUseExcelReference] = useState(true);
-  const [token, setToken] = useState(() => sessionStorage.getItem('vocReviewToken') ?? '');
   const inProgress = files.filter((file) => ['queued', 'running'].includes(file.status));
   const submitted = picked.flatMap((item) =>
     item.finished && !item.skipped && item.batch ? [item.batch] : [],
@@ -45,6 +44,9 @@ export function UploadPage() {
   const savedPath = sessionStorage.getItem(LAST_ANALYSIS_PATH);
   const savedIds = new URLSearchParams(savedPath?.split('?')[1]).getAll('batch');
   const lastBatches = savedIds.flatMap((id) => files.filter((file) => file.id === id));
+  const visible = picked.filter((item) => !item.finished || item.skipped);
+  const recent = submitted.length ? submitted : lastBatches;
+  const panelIds = [...new Set([...recent, ...inProgress].map((b) => b.id))].join(',');
   const selectable = picked.filter(isSelectable);
   const pending = selectable.filter((item) => item.selected);
   const allSelected = selectable.length > 0 && pending.length === selectable.length;
@@ -91,7 +93,7 @@ export function UploadPage() {
         for (const [index, item] of items.entries()) {
           if (!item.selected || item.finished || item.batch) continue;
           try {
-            const batch = await api.upload(item.file, '', useExcelReference);
+            const batch = await api.upload(item.file);
             update(index, {
               batch,
               error: batch.count ? undefined : '등록할 수 있는 민원 행이 없습니다.',
@@ -144,7 +146,6 @@ export function UploadPage() {
         showToast(
           `파일 ${fmt(batches.length)}개 분석을 요청했습니다.${skipped ? ` 모든 접수번호가 중복인 파일 ${fmt(skipped)}개를 제외했습니다.` : ''}`,
         );
-        navigate(progressPath(batches));
       }
     } finally {
       setWorking(false);
@@ -192,11 +193,11 @@ export function UploadPage() {
         />
       </section>
 
-      {picked.length > 0 && (
+      {visible.length > 0 && (
         <section className="card" aria-labelledby="picked-title" aria-busy={working}>
           <div className="section-heading">
             <h2 className="card-title" id="picked-title">
-              추가한 파일 {fmt(picked.length)}개
+              추가한 파일 {fmt(visible.length)}개
             </h2>
             <label className="option-row">
               <input
@@ -217,7 +218,7 @@ export function UploadPage() {
             </label>
           </div>
           <ul className="picked-files">
-            {picked.map((item) => (
+            {visible.map((item) => (
               <li className="upload-file" key={item.key}>
                 <input
                   className="upload-file__check"
@@ -295,87 +296,16 @@ export function UploadPage() {
         </section>
       )}
 
-      <div className="footer-bar">
-        <Button variant="secondary" disabled={working} onClick={() => navigate('/review')}>
-          검토함 열기
-        </Button>
-        {(submitted.length > 0 || inProgress.length > 0 || lastBatches.length > 0) && (
-          <Button
-            variant="secondary"
-            disabled={working}
-            onClick={() =>
-              navigate(
-                submitted.length
-                  ? progressPath(submitted)
-                  : progressPath(lastBatches.length ? lastBatches : inProgress),
-              )
-            }
-          >
-            분석 진행 보기
-          </Button>
-        )}
-      </div>
-      <details className="advanced-settings">
-        <summary>참고 자료·검토자 연결 설정</summary>
-        <div className="upload-settings">
-          <label className="option-row">
-            <input
-              type="checkbox"
-              checked={useExcelReference}
-              disabled={busy || working}
-              onChange={(event) => setUseExcelReference(event.target.checked)}
-            />
-            <span>파일 등록 시 과거 배정을 참고 자료로 준비</span>
-          </label>
-          <Button
-            className="btn--sm"
-            variant="secondary"
-            disabled={busy || working}
-            onClick={() => referenceRef.current?.click()}
-          >
-            참고 자료 추가
-          </Button>
-          <input
-            ref={referenceRef}
-            type="file"
-            accept=".xlsx"
-            hidden
-            onChange={(event) => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = '';
-              if (file)
-                void perform(async () => {
-                  const result = await api.seed(file);
-                  showToast(
-                    `참고 자료 ${result.registered}건 처리 · 부서 대응 없음 ${result.unmapped}건`,
-                  );
-                  return result;
-                });
-            }}
-          />
-          <label className="field">
-            <span>검토자 토큰</span>
-            <input
-              className="input"
-              type="password"
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              placeholder="서버에서 토큰을 설정한 경우"
-            />
-          </label>
-          <Button
-            className="btn--sm"
-            variant="secondary"
-            disabled={busy || working}
-            onClick={() => {
-              sessionStorage.setItem('vocReviewToken', token);
-              void refresh().catch((error: Error) => showToast(error.message));
-            }}
-          >
-            연결 확인
+      {panelIds ? (
+        <AnalysisPanel key={panelIds} batchIds={panelIds} />
+      ) : (
+        <div className="footer-bar">
+          <Button variant="secondary" disabled={working} onClick={() => navigate('/review')}>
+            검토함 열기
           </Button>
         </div>
-      </details>
+      )}
+      <ReferenceSetup working={working} />
     </main>
   );
 }

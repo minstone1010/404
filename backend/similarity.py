@@ -9,15 +9,16 @@ import os
 import re
 import threading
 
+import faiss
 import numpy as np
 
-from .excel import mask_text
+from .masking import mask_reference_records, reference_batch_size
 from .routing import comparison_reasons, map_department
 from .storage import dumps
 
 
 def fingerprint(record):
-    text = re.sub(r"\s+", "", mask_text(record["title"] + "\n" + record["question"]))
+    text = re.sub(r"\s+", "", record["title"] + "\n" + record["question"])
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -99,6 +100,9 @@ _SERVICE_TOPICS = (
     r"방음벽",
     r"배수로|철도 부지 배수",
     r"가속|제동|급정거",
+    r"좌석.{0,6}(?:테이블|등받이)|객실 테이블",
+    r"충전 ?(?:콘센트|단자)|좌석.{0,5}(?:콘센트|전원)",
+    r"(?:열차 내|객실) 화장실",
 )
 _TOPIC_PATTERNS = tuple(re.compile(pattern) for pattern in _SERVICE_TOPICS)
 
@@ -117,25 +121,110 @@ class SimilarityService:
         self._model = encoder
         self._lock = threading.Lock()
         self._sync_lock = threading.Lock()
+        self._build_lock = threading.Lock()
+        self._cache = None
+        self._building = False
+        self._error = None
+        self.on_change = None
+
+    def index_status(self):
+        with self.storage.connect() as db:
+            row = db.execute("""
+                SELECT count(*) total,
+                       count(*) FILTER (WHERE embedding IS NOT NULL AND embedding_model=?) ready,
+                       count(*) FILTER (WHERE json_extract(payload,'$.labelSource')='human_approved') approved
+                FROM similar_cases
+            """, (self.model_id,)).fetchone()
+        cache = self._cache
+        return dict(row) | {"building": self._building, "error": self._error,
+                            "vectors": len(cache[2]) if cache else 0}
+
+    def prepare(self, rebuild=False):
+        # SQLite holds durable vectors. Publish a complete in-memory snapshot atomically.
+        with self._build_lock:
+            self._building = True
+            self._error = None
+            try:
+                if rebuild:
+                    self._cache = None
+                    with self.storage.connect(write=True) as db:
+                        db.execute("UPDATE similar_cases SET embedding=NULL, embedding_model=NULL")
+                return self._build()
+            except Exception as exc:
+                self._error = type(exc).__name__
+                raise
+            finally:
+                self._building = False
+
+    def _build(self):
+        with self.storage.connect() as db:
+            keys = tuple(db.execute("""
+                SELECT voc_id, json_extract(payload,'$.fingerprint')
+                FROM similar_cases ORDER BY voc_id
+            """).fetchall())
+        if self._cache and self._cache[0] == keys:
+            return self._cache
+        index, owners = None, []
+        for start in range(0, len(keys), 128):
+            ids = [row[0] for row in keys[start:start + 128]]
+            with self.storage.connect() as db:
+                rows = db.execute("""
+                    SELECT * FROM similar_cases WHERE voc_id IN (SELECT value FROM json_each(?))
+                """, (dumps(ids),)).fetchall()
+            batch = [(row, json.loads(row["payload"])) for row in rows]
+            texts = [
+                case["record"]["title"] + "\n" + case["record"]["question"]
+                for row, case in batch
+                if not row["embedding"] or row["embedding_model"] != self.model_id
+            ]
+            encoded = iter(self._encode_batch(texts)) if texts else iter(())
+            updates = []
+            for row, case in batch:
+                if row["embedding"] and row["embedding_model"] == self.model_id:
+                    vectors = np.load(io.BytesIO(row["embedding"]), allow_pickle=False)
+                else:
+                    vectors = next(encoded)
+                    buffer = io.BytesIO()
+                    np.save(buffer, vectors, allow_pickle=False)
+                    updates.append((buffer.getvalue(), self.model_id, row["voc_id"], row["payload"]))
+                if index is None:
+                    index = faiss.IndexFlatIP(vectors.shape[1])
+                index.add(vectors)
+                owners.extend([(case["id"], case["fingerprint"])] * len(vectors))
+            if updates:
+                with self.storage.connect(write=True) as db:
+                    db.executemany("""
+                        UPDATE similar_cases SET embedding=?, embedding_model=?
+                        WHERE voc_id=? AND payload=?
+                    """, updates)
+        self._cache = (keys, index, owners)
+        return self._cache
 
     def _encode(self, text):
+        return self._encode_batch([text])[0]
+
+    def _encode_batch(self, texts):
         with self._lock:
             if self._model is None:
                 from sentence_transformers import SentenceTransformer
 
-                self._model = SentenceTransformer(self.model_id, device="cpu")
-            if hasattr(self._model, "tokenizer"):
-                tokenizer = self._model.tokenizer
-                tokens = tokenizer.encode(text, add_special_tokens=False, verbose=False)
-                chunks = [
-                    tokenizer.decode(tokens[i : i + 110])
-                    for i in range(0, len(tokens), 90)
-                ] or [""]
-            else:
-                chunks = [text]
-            return np.asarray(
+                self._model = SentenceTransformer(self.model_id, device=os.getenv("MINILM_DEVICE", "cpu"))
+            tokenizer = getattr(self._model, "tokenizer", None)
+            chunks, ends = [], []
+            for text in texts:
+                if tokenizer is None:
+                    chunks.append(text)
+                else:
+                    tokens = tokenizer.encode(text, add_special_tokens=False, verbose=False)
+                    chunks.extend(
+                        tokenizer.decode(tokens[i : i + 110])
+                        for i in range(0, max(1, len(tokens)), 90)
+                    )
+                ends.append(len(chunks))
+            vectors = np.asarray(
                 self._model.encode(chunks, normalize_embeddings=True), dtype=np.float32
             )
+            return np.split(vectors, ends[:-1])
 
     @staticmethod
     def _upsert(db, case, reference=False):
@@ -161,9 +250,7 @@ class SimilarityService:
         with self.storage.connect(write=True) as db:
             self._upsert(db, case)
 
-    def seed(self, parsed):
-        from .excel import mask_record
-
+    def seed(self, parsed, checkpoint=None):
         states = self.review.reference_states()
         with self.storage.connect() as db:
             exclusions = {r[0] for r in db.execute("SELECT voc_id FROM reference_exclusions")}
@@ -191,18 +278,29 @@ class SimilarityService:
             provisional += mapping_source == "beta_alias"
             case = {
                 "id": item["id"],
-                "record": mask_record(record),
+                "record": record,
                 "department": department,
                 "labelSource": "dummy_excel",
                 "mappingSource": mapping_source,
-                "entities": comparison_facts(record, catalog=self.storage.catalog),
             }
-            case["fingerprint"] = fingerprint(case["record"])
             pending.append(case)
             count += 1
+        width = reference_batch_size(32)
+        for start in range(0, len(pending), width):
+            group = pending[start:start+width]
+            masked = mask_reference_records([case["record"] for case in group])
+            for case, record in zip(group, masked, strict=True):
+                case["record"] = record
+                case["entities"] = comparison_facts(record, catalog=self.storage.catalog)
+                case["fingerprint"] = fingerprint(record)
         with self.storage.connect(write=True) as db:
             for case in pending:
                 self._upsert(db, case, reference=True)
+            if checkpoint:
+                checkpoint(db, count, unmapped)
+        if pending and self.on_change and not checkpoint:
+            self.on_change()
+
         return {
             "registered": count,
             "unmapped": unmapped,
@@ -217,6 +315,8 @@ class SimilarityService:
     def reset_inbox(self):
         with self._sync_lock:
             self.review.reset_inbox()
+            if self.on_change:
+                self.on_change()
 
     def _sync_outbox(self):
         with self.storage.connect(review=True) as db:
@@ -251,6 +351,9 @@ class SimilarityService:
                     (event["voc_id"], event["version"]),
                 )
 
+        if pending and self.on_change:
+            self.on_change()
+
     @staticmethod
     def _eligible_label(case, states):
         state = states.get(case["id"])
@@ -265,7 +368,7 @@ class SimilarityService:
 
     def historical_cases(self, voc_id, record):
         self.sync()
-        current_fingerprint = fingerprint(record)
+        current_fingerprint = fingerprint(mask_reference_records([record])[0])
         states = self.review.reference_states()
         with self.storage.connect() as db:
             rows = [
@@ -299,27 +402,6 @@ class SimilarityService:
             if query_topics and query_topics.intersection(service_topics(case["record"]["title"]))
         }
         available_count = len(eligible)
-        pool_limit = self.storage.catalog.get("betaRouting", {}).get(
-            "semanticPoolLimit", 100
-        )
-        prefiltered = False
-        if len(eligible) > pool_limit:
-            prefiltered = True
-            eligible = [
-                pair
-                for pair in eligible
-                if pair[1]["id"] in topic_matches or not comparison_reasons(facts, pair[1]["entities"])
-            ]
-            eligible.sort(
-                key=lambda pair: (
-                    pair[1]["id"] not in topic_matches,
-                    pair[1]["labelSource"] != "human_approved",
-                    pair[1]["id"],
-                )
-            )
-        comparable_pool_count = len(eligible)
-        if len(eligible) > pool_limit:
-            eligible = eligible[:pool_limit]
         if not eligible:
             return {
                 "status": "ready",
@@ -333,37 +415,24 @@ class SimilarityService:
                 "limit": limit,
                 "availablePastCases": available_count,
                 "examinedCases": 0,
-                "prefiltered": prefiltered,
+                "prefiltered": False,
                 "poolLimited": False,
             }
         query = self._encode(record["title"] + "\n" + record["question"])
-        with self.storage.connect() as db:
-            embeddings = {
-                row["voc_id"]: row
-                for row in db.execute(
-                    "SELECT voc_id,payload,embedding FROM similar_cases "
-                    "WHERE voc_id IN (SELECT value FROM json_each(?)) AND embedding_model=?",
-                    (dumps([case["id"] for _, case in eligible]), self.model_id),
-                )
-            }
+        _, index, owners = self.prepare()
+        scores = {}
+        if index is not None:
+            # Preserve the best cosine across all chunk pairs for each case.
+            cutoff = np.nextafter(np.float32(threshold), np.float32(-np.inf)).item()
+            for chunk in query:
+                _, distances, positions = index.range_search(chunk[None, :], cutoff)
+                for pos, distance in zip(positions, distances):
+                    key = owners[pos]
+                    scores[key] = max(scores.get(key, -np.inf), float(distance))
         ranked = []
-        for payload, case in eligible:
-            row = embeddings.get(case["id"])
-            if row and row["embedding"] and row["payload"] == payload:
-                vectors = np.load(io.BytesIO(row["embedding"]), allow_pickle=False)
-            else:
-                vectors = self._encode(
-                    case["record"]["title"] + "\n" + case["record"]["question"]
-                )
-                buffer = io.BytesIO()
-                np.save(buffer, vectors, allow_pickle=False)
-                with self.storage.connect() as db:
-                    db.execute(
-                        "UPDATE similar_cases SET embedding=?,embedding_model=? WHERE voc_id=? AND payload=?",
-                        (buffer.getvalue(), self.model_id, case["id"], payload),
-                    )
-            score = float(np.max(query @ vectors.T))
-            if score < threshold:
+        for _, case in eligible:
+            score = scores.get((case["id"], case["fingerprint"]))
+            if score is None or score < threshold:
                 continue
             candidate_facts = case["entities"]
             reasons = [] if case["id"] in topic_matches else comparison_reasons(facts, candidate_facts)
@@ -409,6 +478,6 @@ class SimilarityService:
             "limit": limit,
             "availablePastCases": available_count,
             "examinedCases": len(eligible),
-            "prefiltered": prefiltered,
-            "poolLimited": comparable_pool_count > len(eligible),
+            "prefiltered": False,
+            "poolLimited": False,
         }

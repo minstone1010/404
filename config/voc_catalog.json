@@ -283,7 +283,6 @@
     "enabled": true,
     "minCases": 3,
     "minShare": 0.6,
-    "semanticPoolLimit": 100,
     "note": "더미 엑셀의 조직명을 화면 코드로 잠정 대응한다. 업무·관할 확정 기준이 아니며 모든 부서 추천은 담당자 확인이 필요하다."
   },
   "draftValues": {
